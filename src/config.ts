@@ -26,23 +26,40 @@ const cliente = z.object({
   servico: servico.optional(),
 });
 
-const esquema = z.object({
-  certificado: caminho,
-  ambiente: z.enum(['producao', 'producao-restrita']).default('producao'),
-  pastaSaida: caminho,
-  pastaEstado: caminho.default(join(homedir(), '.local', 'share', 'fiscal-mcp')),
-  emitente: z.object({
-    cnpj,
-    codMunicipio: z.string().regex(/^\d{7}$/, 'código IBGE com 7 dígitos'),
-  }),
-  /** % aproximado dos tributos do Simples na nota (ME/EPP exige; é a alíquota efetiva do DAS). */
-  percentualTributosSN: z.number().min(0).max(100),
-  servico,
-  clientes: z
-    .record(z.string().min(1), cliente)
-    .refine((c) => Object.keys(c).length > 0, 'informe pelo menos um cliente'),
-  nomePdf: z.string().min(1).default('NFS-e {numero} {cliente} {AAAA}-{MM}.pdf'),
+const simples = z.object({
+  anexo: z.enum(['III', 'V']),
+  folhaMensal: z.number().min(0).default(0),
+  inicioAtividade: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'AAAA-MM')
+    .transform((t) => ({ ano: Number(t.slice(0, 4)), mes: Number(t.slice(5, 7)) }))
+    .optional(),
 });
+
+const esquema = z
+  .object({
+    certificado: caminho,
+    ambiente: z.enum(['producao', 'producao-restrita']).default('producao'),
+    pastaSaida: caminho,
+    pastaEstado: caminho.default(join(homedir(), '.local', 'share', 'fiscal-mcp')),
+    emitente: z.object({
+      cnpj,
+      codMunicipio: z.string().regex(/^\d{7}$/, 'código IBGE com 7 dígitos'),
+    }),
+    /** % dos tributos do Simples na nota quando não há perfil do Simples para calcular a alíquota efetiva. */
+    percentualTributosSN: z.number().min(0).max(100).optional(),
+    simples: simples.optional(),
+    servico,
+    /** Começa vazio no onboarding; cadastrar_cliente acrescenta. */
+    clientes: z.record(z.string().min(1), cliente).default({}),
+    nomePdf: z.string().min(1).default('NFS-e {numero} {cliente} {AAAA}-{MM}.pdf'),
+    /** Só o ambiente de demonstração por enquanto: produção ainda não tem autenticação. */
+    integraContador: z.object({ ambiente: z.literal('demonstracao') }).optional(),
+  })
+  .refine((c) => c.simples || c.percentualTributosSN !== undefined, {
+    message: 'informe simples (anexo e folha) ou percentualTributosSN',
+    path: ['simples'],
+  });
 
 export type Config = z.infer<typeof esquema>;
 export type Servico = z.infer<typeof servico>;
@@ -64,9 +81,43 @@ export function carregarConfig(
   try {
     bruto = JSON.parse(readFileSync(caminho, 'utf8'));
   } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(
+        `Ainda não há configuração em ${caminho}. Configure pela ferramenta configurar_empresa.`,
+      );
+    }
     throw new Error(`Não consegui ler a configuração em ${caminho}: ${(e as Error).message}`);
   }
   return validarConfig(bruto, caminho);
+}
+
+export type CamposEmpresa = Partial<z.input<typeof esquema>>;
+
+const ANINHADOS = ['emitente', 'servico', 'simples', 'integraContador'] as const;
+
+/**
+ * Cria ou atualiza o config com os campos dados; os objetos aninhados mesclam campo a campo e
+ * clientes não mudam aqui. Valida o arquivo inteiro antes de gravar.
+ */
+export async function configurarEmpresa(caminho: string, campos: CamposEmpresa): Promise<Config> {
+  let bruto: Record<string, unknown> = {};
+  try {
+    bruto = JSON.parse(await readFile(caminho, 'utf8'));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(`Não consegui ler a configuração em ${caminho}: ${(e as Error).message}`);
+    }
+  }
+  const { clientes: _ignorado, ...resto } = campos;
+  const atualizado: Record<string, unknown> = { ...bruto, ...resto };
+  for (const k of ANINHADOS) {
+    const antes = bruto[k];
+    const novo = resto[k];
+    if (novo && antes && typeof antes === 'object') atualizado[k] = { ...antes, ...novo };
+  }
+  const valido = validarConfig(atualizado, caminho);
+  await escreverJsonAtomico(caminho, atualizado);
+  return valido;
 }
 
 function validarConfig(bruto: unknown, caminho: string): Config {

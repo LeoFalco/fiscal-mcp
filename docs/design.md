@@ -12,7 +12,7 @@ Emitir a NFS-e mensal de uma PJ do Simples Nacional sem abrir o portal: pedir ao
 - Duas notas para o mesmo cliente e competência sem `mesmoAssim: true`.
 - Senha do certificado em arquivo versionado, log ou resposta da ferramenta.
 - Reemitir uma nota autorizada cuja resposta veio ilegível.
-- Cancelar sem o usuário aceitar na tela, como na emissão.
+- Cancelar ou declarar o PGDAS-D sem o usuário aceitar na tela, como na emissão.
 
 ## Abordagens consideradas
 
@@ -41,7 +41,23 @@ Emitir a NFS-e mensal de uma PJ do Simples Nacional sem abrir o portal: pedir ao
   marcam a nota do mesmo jeito.
 - **Senha** (`src/segredos.ts`): `FISCAL_MCP_CERT_PASSWORD`, ou o Keychain no macOS.
 
+## DAS (Simples Nacional)
+
+- **Fase A, sem custo:** `configurar_empresa` grava o config inteiro pela conversa (o MCP sobe sem
+  config e pede o onboarding). O perfil do Simples (anexo III ou V, folha mensal, início de
+  atividade) dá a alíquota efetiva pelas tabelas da LC 123 (`src/simples.ts`), com fator R e RBT12
+  proporcional no primeiro ano. `calcular_das` mostra o valor estimado; a nota passa a levar a
+  alíquota efetiva do mês em vez do `percentualTributosSN` fixo.
+- **Fase B, Integra Contador do SERPRO (paga):** `declarar_simples` simula a declaração
+  (`indicadorTransmissao: false`), mostra na tela o valor que o SERPRO calculou e, aceito, transmite
+  com esses valores em `valoresParaComparacao`: o SERPRO recusa se o cálculo mudar no meio.
+  `gerar_das` baixa o PDF. Hoje só no ambiente de demonstração, que devolve sempre a mesma resposta
+  fictícia.
+- **Pendente para produção:** preço por chamada, autenticação mTLS com consumer key e secret, e se a
+  empresa declarando por conta própria dispensa procuração (`role-type`).
+- Toda a receita precisa sair em NFS-e pelo Sistema Nacional: o RBT12 vem do ADN.
+
 ## Fora do escopo
 
 Substituição, tomador pessoa física ou estrangeiro, ISS retido, regimes fora do
-Simples ME/EPP e o DAS (previsto como fase 2, pela API Integra Contador do SERPRO).
+Simples ME/EPP, retificação do PGDAS-D e receita fora da NFS-e.

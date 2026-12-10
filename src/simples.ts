@@ -1,0 +1,96 @@
+import type { Competencia } from './competencia.js';
+
+export type Anexo = 'III' | 'V';
+
+export type PerfilSimples = {
+  anexo: Anexo;
+  /** Pró-labore mais salários e encargos do mês, para o fator R. */
+  folhaMensal: number;
+  /** Primeiro mês de atividade; no primeiro ano o RBT12 é proporcional (LC 123, art. 18, § 2º). */
+  inicioAtividade?: Competencia;
+};
+
+/** Faixas da LC 123 (redação da LC 155/2016): teto da faixa, alíquota nominal, parcela a deduzir. */
+const TABELAS: Record<Anexo, [number, number, number][]> = {
+  III: [
+    [180_000, 0.06, 0],
+    [360_000, 0.112, 9_360],
+    [720_000, 0.135, 17_640],
+    [1_800_000, 0.16, 35_640],
+    [3_600_000, 0.21, 125_640],
+    [4_800_000, 0.33, 648_000],
+  ],
+  V: [
+    [180_000, 0.155, 0],
+    [360_000, 0.18, 4_500],
+    [720_000, 0.195, 9_900],
+    [1_800_000, 0.205, 17_100],
+    [3_600_000, 0.23, 62_100],
+    [4_800_000, 0.305, 540_000],
+  ],
+};
+
+export const TETO_SIMPLES = 4_800_000;
+const FATOR_R_MINIMO = 0.28;
+
+export type CalculoDas = {
+  rbt12: number;
+  fatorR: number;
+  anexo: Anexo;
+  aliquotaEfetiva: number;
+  valor: number;
+  vencimento: Date;
+};
+
+const centavos = (v: number) => Math.round(v * 100) / 100;
+
+/**
+ * DAS estimado de um período. receitasAnteriores são os 12 meses antes de pa, do mais antigo ao
+ * mais recente. Estimativa: o PGDAS-D arredonda tributo por tributo e pode diferir em centavos.
+ */
+export function calcularDas(params: {
+  pa: Competencia;
+  receitaMes: number;
+  receitasAnteriores: number[];
+  perfil: PerfilSimples;
+}): CalculoDas {
+  const { pa, receitaMes, receitasAnteriores, perfil } = params;
+  const inicio = perfil.inicioAtividade;
+  const meses = inicio ? pa.ano * 12 + pa.mes - (inicio.ano * 12 + inicio.mes) : 12;
+  if (meses < 0) throw new Error('O período é anterior ao início de atividade do config.');
+  let rbt12: number;
+  if (meses === 0) rbt12 = receitaMes * 12;
+  else if (meses < 12) rbt12 = (somar(receitasAnteriores.slice(-meses)) / meses) * 12;
+  else rbt12 = somar(receitasAnteriores);
+  rbt12 = centavos(rbt12);
+  if (rbt12 > TETO_SIMPLES) {
+    throw new Error(
+      `O RBT12 de ${rbt12} passa do teto do Simples (${TETO_SIMPLES}). Fale com o contador.`,
+    );
+  }
+  const fatorR = rbt12 > 0 ? (perfil.folhaMensal * 12) / rbt12 : 0;
+  const anexo: Anexo = perfil.anexo === 'V' && fatorR >= FATOR_R_MINIMO ? 'III' : perfil.anexo;
+  const faixas = TABELAS[anexo];
+  const [, nominal, deduzir] = faixas.find(([teto]) => rbt12 <= teto) ?? faixas[0] ?? [0, 0, 0];
+  const aliquotaEfetiva = rbt12 > 0 ? (rbt12 * nominal - deduzir) / rbt12 : nominal;
+  return {
+    rbt12,
+    fatorR,
+    anexo,
+    aliquotaEfetiva,
+    valor: centavos(receitaMes * aliquotaEfetiva),
+    vencimento: diaUtil(new Date(pa.ano, pa.mes, 20)),
+  };
+}
+
+function somar(valores: number[]): number {
+  return valores.reduce((s, v) => s + v, 0);
+}
+
+/** Sábado e domingo passam para segunda. shortcut: feriado não entra; o PDF do DAS traz a data certa. */
+function diaUtil(d: Date): Date {
+  const dia = d.getDay();
+  if (dia === 6) return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 2);
+  if (dia === 0) return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+  return d;
+}

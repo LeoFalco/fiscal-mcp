@@ -23,6 +23,10 @@ escolher.
 | `baixar_nfse`        | Devolve o PDF de uma nota pela chave. Se o arquivo sumiu, busca a nota na SEFIN e gera de novo.                                                                                                                                                                                                          |
 | `resumo_faturamento` | Receita bruta dos 12 meses anteriores à competência (RBT12, a base da alíquota do DAS), mês a mês, e o acumulado do ano frente ao teto do Simples.                                                                                                                                                       |
 | `cadastrar_cliente`  | Grava um tomador novo (apelido, CNPJ, nome e `valorPadrao`) no arquivo de config, com o serviço padrão. Não altera cliente existente.                                                                                                                                                                    |
+| `configurar_empresa` | Cria ou atualiza o config pela conversa (onboarding): certificado, emitente, serviço, pastas, ambiente, perfil do Simples e Integra Contador. Não recebe a senha do certificado.                                                                                                                         |
+| `calcular_das`       | Estima o DAS de uma competência (padrão: mês anterior) pelo perfil do Simples: RBT12, fator R, anexo, alíquota efetiva, valor e vencimento.                                                                                                                                                              |
+| `declarar_simples`   | Declara o PGDAS-D pela API Integra Contador do SERPRO. Sem `confirmar`, simula e mostra o valor calculado pelo SERPRO; com `confirmar: true`, você aceita na tela e a declaração é transmitida com esses mesmos valores.                                                                                 |
+| `gerar_das`          | Gera a guia do DAS de uma competência declarada e grava o PDF.                                                                                                                                                                                                                                           |
 
 A prévia, a listagem e o resumo avisam quando o certificado vence em 30 dias ou menos.
 
@@ -65,14 +69,16 @@ O MCP procura a senha nesta ordem:
 ### 3. Configuração
 
 Por padrão o arquivo fica em `~/.config/fiscal-mcp/config.json`. A variável `FISCAL_MCP_CONFIG`
-aponta para outro caminho.
+aponta para outro caminho. Sem o arquivo, o MCP sobe mesmo assim e pede o onboarding: diga ao
+assistente os dados da empresa e ele grava o config com `configurar_empresa`; os clientes entram
+com `cadastrar_cliente`.
 
 ```json
 {
   "certificado": "/home/voce/.config/fiscal-mcp/cert.p12",
   "pastaSaida": "/home/voce/Documentos/notas",
   "emitente": { "cnpj": "11222333000181", "codMunicipio": "3550308" },
-  "percentualTributosSN": 6,
+  "simples": { "anexo": "III", "folhaMensal": 0 },
   "servico": {
     "cTribNac": "010101",
     "cNBS": "115025000",
@@ -91,17 +97,19 @@ aponta para outro caminho.
 }
 ```
 
-| Campo                  | O que é                                                                                                                                      |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `certificado`          | Caminho do `.pfx` ou `.p12`.                                                                                                                 |
-| `ambiente`             | Opcional. `producao` (padrão) ou `producao-restrita` (teste, sem validade). O teste guarda estado e PDFs numa subpasta à parte.              |
-| `pastaSaida`           | Onde os PDFs são gravados.                                                                                                                   |
-| `pastaEstado`          | Opcional. Contador de DPS, pendências, registro de notas e XMLs. Padrão: `~/.local/share/fiscal-mcp`.                                        |
-| `emitente`             | CNPJ (14 dígitos, sem pontuação) e código IBGE do município (7 dígitos).                                                                     |
-| `percentualTributosSN` | Percentual aproximado dos tributos do Simples na nota, exigido para ME/EPP. Use a alíquota efetiva do seu DAS.                               |
-| `servico`              | Código de tributação nacional (`cTribNac`), NBS e descrição. Vale para todos os clientes que não tiverem o próprio.                          |
-| `clientes`             | Um apelido por cliente, com CNPJ, nome, `valorPadrao` em reais e, se quiser, um `servico` próprio. Dois apelidos não podem ter o mesmo CNPJ. |
-| `nomePdf`              | Opcional. Modelo do nome do PDF, com `{numero}`, `{cliente}`, `{AAAA}`, `{MM}` e `{Mmm}` (mês abreviado: Jan, Fev...).                       |
+| Campo                  | O que é                                                                                                                                                                                                                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `certificado`          | Caminho do `.pfx` ou `.p12`.                                                                                                                                                                                                            |
+| `ambiente`             | Opcional. `producao` (padrão) ou `producao-restrita` (teste, sem validade). O teste guarda estado e PDFs numa subpasta à parte.                                                                                                         |
+| `pastaSaida`           | Onde os PDFs são gravados.                                                                                                                                                                                                              |
+| `pastaEstado`          | Opcional. Contador de DPS, pendências, registro de notas e XMLs. Padrão: `~/.local/share/fiscal-mcp`.                                                                                                                                   |
+| `emitente`             | CNPJ (14 dígitos, sem pontuação) e código IBGE do município (7 dígitos).                                                                                                                                                                |
+| `simples`              | Perfil do Simples: `anexo` (`III` ou `V`), `folhaMensal` (pró-labore mais salários com encargos, para o fator R) e, no primeiro ano, `inicioAtividade` (`AAAA-MM`). Com ele, a nota leva a alíquota efetiva do mês e o DAS é calculado. |
+| `percentualTributosSN` | Só sem `simples`: percentual fixo dos tributos do Simples na nota.                                                                                                                                                                      |
+| `integraContador`      | Opcional. `{ "ambiente": "demonstracao" }` liga `declarar_simples` e `gerar_das` no ambiente de demonstração do SERPRO, que devolve sempre a mesma resposta fictícia. Produção ainda não.                                               |
+| `servico`              | Código de tributação nacional (`cTribNac`), NBS e descrição. Vale para todos os clientes que não tiverem o próprio.                                                                                                                     |
+| `clientes`             | Um apelido por cliente, com CNPJ, nome, `valorPadrao` em reais e, se quiser, um `servico` próprio. Dois apelidos não podem ter o mesmo CNPJ.                                                                                            |
+| `nomePdf`              | Opcional. Modelo do nome do PDF, com `{numero}`, `{cliente}`, `{AAAA}`, `{MM}` e `{Mmm}` (mês abreviado: Jan, Fev...).                                                                                                                  |
 
 Para a primeira nota, vale uma rodada com `"ambiente": "producao-restrita"` antes.
 

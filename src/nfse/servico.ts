@@ -22,6 +22,7 @@ import {
   type Competencia,
   competenciaDeData,
   formatarCompetencia,
+  mesesAnteriores,
   mesmaCompetencia,
   nomeDoPdf,
 } from '../competencia.js';
@@ -33,6 +34,7 @@ import {
   resolverCliente,
 } from '../config.js';
 import type { NotaRegistrada, Registro } from '../estado.js';
+import { type CalculoDas, calcularDas } from '../simples.js';
 import { comTrava } from '../trava.js';
 import { cnpjDaChave, competenciaDaChave, dadosDaDps, numeroDaChave } from './chave.js';
 import { explicarRejeicao } from './mensagens.js';
@@ -49,10 +51,19 @@ export type Previa = {
   tomador: { cnpj: string; nome: string };
   valor: number;
   servico: string;
+  /** Tributos do Simples na nota, em %: a alíquota efetiva do mês ou o percentual fixo do config. */
+  percentualTributos: number;
+  avisoPercentual?: string;
   existentes: NotaRegistrada[];
 };
 
-export type OpcoesEmissao = { cliente?: string; valor?: number; mesmoAssim?: boolean };
+export type OpcoesEmissao = {
+  cliente?: string;
+  valor?: number;
+  mesmoAssim?: boolean;
+  /** O percentual mostrado ao usuário: se o recalculado sob a trava divergir, não emite. */
+  percentualEsperado?: number;
+};
 
 export type Emitida =
   | { status: 'emitida'; chaveAcesso: string; pdfPath: string | null; aviso?: string }
@@ -198,15 +209,6 @@ export function criarServicoNfse(deps: {
     return achado?.[0] || cnpj || 'tomador sem CNPJ';
   }
 
-  function caminhoLivre(nome: string): string {
-    const ext = extname(nome);
-    const base = nome.slice(0, nome.length - ext.length);
-    for (let i = 1; ; i++) {
-      const p = join(config.pastaSaida, i === 1 ? nome : `${base} (${i})${ext}`);
-      if (!existsSync(p)) return p;
-    }
-  }
-
   /**
    * Data de competência: hoje no mês corrente; último dia do mês para meses passados.
    * Meia-noite local, porque a open-nfse formata a data no fuso local.
@@ -265,7 +267,7 @@ export function criarServicoNfse(deps: {
       cliente: apelidoDoCnpj(tomadorCnpj),
       competencia: c,
     });
-    const pdfPath = caminhoLivre(nome);
+    const pdfPath = caminhoLivre(config.pastaSaida, nome);
     await gravar(pdfPath, await cliente.gerarDanfse(nfse, situacao ? { situacao } : undefined));
     await registro.atualizar(chaveAcesso, { pdfPath });
     return pdfPath;
@@ -324,21 +326,28 @@ export function criarServicoNfse(deps: {
 
   async function previa(c: Competencia, apelido?: string, valor?: number): Promise<Previa> {
     const cli = resolverCliente(config, apelido);
+    const v = valor ?? cli.valorPadrao;
+    const jaExistentes = await existentes(c, cli.cnpj);
+    const tributos = await percentualTributos(c, v);
     return {
       ambiente: config.ambiente,
       competencia: c,
       cliente: cli.apelido,
       tomador: { cnpj: cli.cnpj, nome: cli.nome },
-      valor: valor ?? cli.valorPadrao,
+      valor: v,
       servico: `${cli.servico.cTribNac} / NBS ${cli.servico.cNBS}: ${cli.servico.descricao}`,
-      existentes: await existentes(c, cli.cnpj),
+      percentualTributos: tributos.valor,
+      ...(tributos.aviso ? { avisoPercentual: tributos.aviso } : {}),
+      existentes: jaExistentes,
     };
   }
 
   async function emitir(c: Competencia, opcoes: OpcoesEmissao = {}): Promise<Emitida> {
     const cli = resolverCliente(config, opcoes.cliente);
     const valor = opcoes.valor ?? cli.valorPadrao;
-    return comTrava(trava, () => emitirSemTrava(c, cli, valor, opcoes.mesmoAssim === true));
+    return comTrava(trava, () =>
+      emitirSemTrava(c, cli, valor, opcoes.mesmoAssim === true, opcoes.percentualEsperado),
+    );
   }
 
   async function emitirSemTrava(
@@ -346,6 +355,7 @@ export function criarServicoNfse(deps: {
     cli: ClienteResolvido,
     valor: number,
     mesmoAssim: boolean,
+    percentualEsperado?: number,
   ): Promise<Emitida> {
     const rotulo = formatarCompetencia(c);
     await reprocessarPendentes();
@@ -359,6 +369,14 @@ export function criarServicoNfse(deps: {
       throw new Error(
         `Já existe NFS-e da competência ${rotulo} para ${cli.cnpj} (${cli.apelido}). ` +
           'Se a segunda nota é intencional, chame de novo com mesmoAssim: true.',
+      );
+    }
+
+    const pTotTribSN = (await percentualTributos(c, valor)).valor;
+    if (percentualEsperado !== undefined && pTotTribSN !== percentualEsperado) {
+      throw new Error(
+        `Os tributos do Simples na nota mudaram de ${percentualEsperado}% para ${pTotTribSN}% desde a ` +
+          'prévia (chegou nota nova do ADN). Nada foi transmitido: confira e chame de novo.',
       );
     }
 
@@ -380,7 +398,7 @@ export function criarServicoNfse(deps: {
         dhEmi: new Date(agora().getTime() - 60_000),
         dCompet: dCompet(c),
         servico: { ...cli.servico },
-        valores: { vServ: valor, pTotTribSN: config.percentualTributosSN },
+        valores: { vServ: valor, pTotTribSN },
         tomador: { documento: { CNPJ: cli.cnpj }, nome: cli.nome },
       });
     } catch (e) {
@@ -505,6 +523,66 @@ export function criarServicoNfse(deps: {
   }
 
   /** Receita dos 12 meses antes de c (RBT12, base da alíquota do DAS) e do ano até c. */
+  /** Receita de cada um dos 12 meses antes de c, do mais antigo ao mais recente, e a do próprio c. */
+  async function receitas(c: Competencia) {
+    const todas = await registro.todas();
+    const validas = todas.filter((n) => n.situacao !== 'cancelada');
+    const doMes = (m: Competencia) =>
+      somar(validas.filter((n) => mesmaCompetencia(n.competencia, m)));
+    const meses = mesesAnteriores(c);
+    const indice = (m: Competencia) => m.ano * 12 + m.mes;
+    const inicioJanela = indice(meses[0] ?? c);
+    // Sem nota no primeiro mês da janela ou antes, meses sem nota podem ser só falta de histórico.
+    const incompleto = !todas.some((n) => indice(n.competencia) <= inicioJanela);
+    return { anteriores: meses.map(doMes), mes: doMes(c), incompleto };
+  }
+
+  /** DAS estimado de c pelo perfil do Simples; extra soma à receita do mês uma nota ainda não emitida. */
+  async function calcularDasDoMes(
+    c: Competencia,
+    extra = 0,
+  ): Promise<CalculoDas & { receitaMes: number; receitasAnteriores: number[]; aviso?: string }> {
+    if (!config.simples) {
+      throw new Error(
+        'Falta o perfil do Simples no config (anexo e folha). Configure com configurar_empresa.',
+      );
+    }
+    const r = await receitas(c);
+    const receitaMes = r.mes + extra;
+    return {
+      ...calcularDas({
+        pa: c,
+        receitaMes,
+        receitasAnteriores: r.anteriores,
+        perfil: config.simples,
+      }),
+      receitaMes,
+      receitasAnteriores: r.anteriores,
+      ...(r.incompleto && !config.simples.inicioAtividade
+        ? {
+            aviso:
+              'Não há nota de 12 meses atrás no registro: o RBT12 pode estar subestimado. Se a ' +
+              'empresa tem menos de 1 ano, informe simples.inicioAtividade no config.',
+          }
+        : {}),
+    };
+  }
+
+  /** Chamado depois de sincronizar o ADN, que existentes já faz. */
+  async function percentualTributos(
+    c: Competencia,
+    valor: number,
+  ): Promise<{ valor: number; aviso?: string }> {
+    if (!config.simples) {
+      if (config.percentualTributosSN === undefined) {
+        throw new Error('Falta o perfil do Simples ou o percentualTributosSN no config.');
+      }
+      return { valor: config.percentualTributosSN };
+    }
+    const { aliquotaEfetiva, aviso } = await calcularDasDoMes(c, valor);
+    return { valor: Math.round(aliquotaEfetiva * 10_000) / 100, ...(aviso ? { aviso } : {}) };
+  }
+
   async function faturamento(c: Competencia) {
     await sincronizarAdn();
     const validas = (await registro.todas()).filter((n) => n.situacao !== 'cancelada');
@@ -554,6 +632,18 @@ export function criarServicoNfse(deps: {
     cancelar,
     baixar,
     faturamento,
+    /** Sob a trava e sem DPS pendente: uma nota em reenvio ficaria fora da receita declarada. */
+    calcularDas: (c: Competencia) =>
+      comTrava(trava, async () => {
+        await reprocessarPendentes();
+        if ((await retryStore.list()).some(isPendingEmission)) {
+          throw new Error(
+            'Há NFS-e pendente de reenvio à SEFIN: a receita do mês ainda não é certa. Tente de novo em alguns minutos.',
+          );
+        }
+        await sincronizarAdn();
+        return calcularDasDoMes(c);
+      }),
     avisoCertificado,
     cadastrarCliente,
   };
@@ -562,4 +652,14 @@ export function criarServicoNfse(deps: {
 /** Cancelada não é receita. */
 function somar(notas: NotaRegistrada[]): number {
   return notas.reduce((s, n) => s + (n.situacao === 'cancelada' ? 0 : n.valor), 0);
+}
+
+/** Caminho em pasta com o nome dado, ou com (2), (3)... se já existir: não sobrescreve PDF antigo. */
+export function caminhoLivre(pasta: string, nome: string): string {
+  const ext = extname(nome);
+  const base = nome.slice(0, nome.length - ext.length);
+  for (let i = 1; ; i++) {
+    const p = join(pasta, i === 1 ? nome : `${base} (${i})${ext}`);
+    if (!existsSync(p)) return p;
+  }
 }

@@ -2,9 +2,17 @@ import { createRequire } from 'node:module';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { JustificativaCancelamento } from 'open-nfse';
 import { z } from 'zod';
-import { competenciaDeData, formatarCompetencia, parseCompetencia } from './competencia.js';
+import {
+  type Competencia,
+  competenciaDeData,
+  formatarCompetencia,
+  parseCompetencia,
+} from './competencia.js';
+import type { CamposEmpresa, Config } from './config.js';
+import type { ServicoDas } from './das.js';
 import { numeroDaChave } from './nfse/chave.js';
 import type { Previa, ServicoNfse } from './nfse/servico.js';
+import { TETO_SIMPLES } from './simples.js';
 
 const { version: versao } = createRequire(import.meta.url)('../package.json') as {
   version: string;
@@ -25,6 +33,8 @@ function resumo(p: Previa): string[] {
     `Tomador: ${p.tomador.nome} (${p.tomador.cnpj})`,
     `Serviço: ${p.servico}`,
     `Valor: ${reais(p.valor)}`,
+    `Tributos do Simples na nota: ${percentual(p.percentualTributos)}`,
+    ...(p.avisoPercentual ? [`Atenção: ${p.avisoPercentual}`] : []),
   ];
   for (const n of p.existentes) {
     const quem = n.tomadorCnpj ? '' : ' (ilegível, tomador desconhecido)';
@@ -33,14 +43,17 @@ function resumo(p: Previa): string[] {
   return linhas;
 }
 
-/** Teto da receita bruta anual do Simples Nacional (EPP). */
-const TETO_SIMPLES = 4_800_000;
-
 const MOTIVOS = {
   'erro-emissao': JustificativaCancelamento.ErroEmissao,
   'servico-nao-prestado': JustificativaCancelamento.ServicoNaoPrestado,
   outros: JustificativaCancelamento.Outros,
 } as const;
+
+const percentual = (v: number) =>
+  `${v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+
+export type Servicos = ServicoNfse & { das?: ServicoDas };
+export type Configurar = (campos: CamposEmpresa) => Promise<Config>;
 
 const chave = z.string().describe('Chave de acesso da NFS-e (50 dígitos)');
 
@@ -54,15 +67,36 @@ async function responder(fazer: () => Promise<string>): Promise<Resposta> {
   }
 }
 
+/**
+ * fonte pode ser uma função: o index só monta o serviço quando o config existe, para o MCP subir
+ * sem config e o onboarding acontecer pela conversa (configurar_empresa).
+ */
 export function criarServidor(
-  servico: ServicoNfse,
+  fonte: Servicos | (() => Servicos),
   agora: () => Date = () => new Date(),
+  configurar?: Configurar,
 ): McpServer {
   const servidor = new McpServer({ name: 'fiscal-mcp', version: versao });
+  const servico = () => (typeof fonte === 'function' ? fonte() : fonte);
+  const das = () => {
+    const d = servico().das;
+    if (!d) {
+      throw new Error(
+        'Falta configurar a Integra Contador (integraContador) e o perfil do Simples no config.',
+      );
+    }
+    return d;
+  };
+  /** O DAS é do mês fechado: sem competência, o mês anterior. */
+  const competenciaDoDas = (texto?: string): Competencia => {
+    if (texto) return parseCompetencia(texto, agora());
+    const h = agora();
+    return competenciaDeData(new Date(h.getFullYear(), h.getMonth() - 1, 1));
+  };
   const competencia = (texto?: string) =>
     texto ? parseCompetencia(texto, agora()) : competenciaDeData(agora());
   const comAviso = async (linhas: string[]) => {
-    const aviso = await servico.avisoCertificado();
+    const aviso = await servico().avisoCertificado();
     return [...linhas, ...(aviso ? [`Atenção: ${aviso}`] : [])].join('\n');
   };
 
@@ -115,7 +149,7 @@ export function criarServidor(
       responder(async () => {
         const c = competencia(texto);
         if (!confirmar) {
-          const p = await servico.previa(c, cliente, valor);
+          const p = await servico().previa(c, cliente, valor);
           return comAviso([
             `Prévia da ${resumo(p).join('\n')}`,
             p.existentes.length > 0 && !mesmoAssim
@@ -124,7 +158,9 @@ export function criarServidor(
           ]);
         }
         exigirConfirmacaoNaTela();
-        const p = await servico.previa(c, cliente, valor);
+        // Um serviço só do começo ao fim: configurar_empresa no meio não troca o que foi aceito.
+        const s = servico();
+        const p = await s.previa(c, cliente, valor);
         if (p.existentes.length > 0 && !mesmoAssim) {
           throw new Error(
             `${resumo(p).join('\n')}\nSe a segunda nota é intencional, chame de novo com mesmoAssim: true.`,
@@ -135,7 +171,12 @@ export function criarServidor(
           ...resumo(p).slice(1),
         ]);
         if (!aceitou) return 'Emissão cancelada pelo usuário. Nada foi transmitido.';
-        const r = await servico.emitir(c, { cliente, valor, mesmoAssim });
+        const r = await s.emitir(c, {
+          cliente,
+          valor,
+          mesmoAssim,
+          percentualEsperado: p.percentualTributos,
+        });
         if (r.status === 'emitida') {
           const destino = r.pdfPath ? `PDF: ${r.pdfPath}` : (r.aviso ?? 'PDF não gerado.');
           return `NFS-e emitida.\nChave: ${r.chaveAcesso}\n${destino}`;
@@ -158,13 +199,13 @@ export function criarServidor(
     ({ competencia: texto, cliente }) =>
       responder(async () => {
         const c = competencia(texto);
-        const { notas, total } = await servico.listar(c, cliente);
+        const { notas, total } = await servico().listar(c, cliente);
         const cabecalho = `${notas.length} ${notas.length === 1 ? 'nota' : 'notas'} em ${formatarCompetencia(c)}, total ${reais(total)} (sem as canceladas).`;
         return comAviso([
           cabecalho,
           ...notas.map(
             (n) =>
-              `- ${reais(n.valor)} para ${servico.nomeDoTomador(n.tomadorCnpj)}, chave ${n.chaveAcesso} (${n.origem}${n.situacao === 'cancelada' ? ', cancelada' : ''}${n.pdfPath ? `, PDF ${n.pdfPath}` : ''})`,
+              `- ${reais(n.valor)} para ${servico().nomeDoTomador(n.tomadorCnpj)}, chave ${n.chaveAcesso} (${n.origem}${n.situacao === 'cancelada' ? ', cancelada' : ''}${n.pdfPath ? `, PDF ${n.pdfPath}` : ''})`,
           ),
         ]);
       }),
@@ -194,10 +235,11 @@ export function criarServidor(
     ({ chave: ch, motivo, justificativa, confirmar }) =>
       responder(async () => {
         if (confirmar) exigirConfirmacaoNaTela();
-        const n = await servico.nota(ch);
+        const s = servico();
+        const n = await s.nota(ch);
         const linhas = [
-          `Cancelar a NFS-e ${numeroDaChave(ch)} de ${reais(n.valor)} para ${servico.nomeDoTomador(n.tomadorCnpj)} em ${formatarCompetencia(n.competencia)}?`,
-          `Ambiente: ${AMBIENTES[servico.ambiente]}`,
+          `Cancelar a NFS-e ${numeroDaChave(ch)} de ${reais(n.valor)} para ${s.nomeDoTomador(n.tomadorCnpj)} em ${formatarCompetencia(n.competencia)}?`,
+          `Ambiente: ${AMBIENTES[s.ambiente]}`,
           `Motivo: ${motivo}: ${justificativa}`,
           `Chave: ${ch}`,
           'O cancelamento não tem volta.',
@@ -209,7 +251,7 @@ export function criarServidor(
         if (!(await confirmarNaTela(linhas))) {
           return 'Cancelamento desistido pelo usuário. Nada foi transmitido.';
         }
-        const r = await servico.cancelar(ch, MOTIVOS[motivo], justificativa);
+        const r = await s.cancelar(ch, MOTIVOS[motivo], justificativa);
         return r.status === 'cancelada' ? `NFS-e ${ch} cancelada.` : r.mensagem;
       }),
   );
@@ -224,7 +266,7 @@ export function criarServidor(
     },
     ({ chave: ch }) =>
       responder(async () => {
-        const { pdfPath, nota } = await servico.baixar(ch);
+        const { pdfPath, nota } = await servico().baixar(ch);
         const cancelada = nota.situacao === 'cancelada' ? ' (nota cancelada)' : '';
         return `PDF: ${pdfPath}${cancelada}\nXML: ${nota.xmlPath}`;
       }),
@@ -241,7 +283,7 @@ export function criarServidor(
     ({ competencia: texto }) =>
       responder(async () => {
         const c = competencia(texto);
-        const f = await servico.faturamento(c);
+        const f = await servico().faturamento(c);
         const pct = ((f.ano / TETO_SIMPLES) * 100).toLocaleString('pt-BR', {
           maximumFractionDigits: 1,
         });
@@ -285,8 +327,194 @@ export function criarServidor(
     },
     ({ apelido, cnpj, nome, valorPadrao }) =>
       responder(async () => {
-        await servico.cadastrarCliente(apelido, { cnpj, nome, valorPadrao });
+        await servico().cadastrarCliente(apelido, { cnpj, nome, valorPadrao });
         return `Cliente ${apelido} cadastrado: ${nome} (${cnpj}), ${reais(valorPadrao)} por mês, serviço padrão do config.`;
+      }),
+  );
+
+  if (configurar) {
+    servidor.registerTool(
+      'configurar_empresa',
+      {
+        description:
+          'Cria ou atualiza o config do fiscal-mcp pela conversa (onboarding): certificado, emitente, ' +
+          'serviço, pastas, ambiente, perfil do Simples e Integra Contador. Na primeira vez, mande ' +
+          'tudo numa chamada: o config só é gravado se ficar completo e válido. Depois, mande só o ' +
+          'que muda. Não recebe a senha do certificado. Clientes ficam com cadastrar_cliente.',
+        inputSchema: {
+          certificado: z.string().optional().describe('Caminho do .pfx/.p12 (aceita ~)'),
+          ambiente: z.enum(['producao', 'producao-restrita']).optional(),
+          pastaSaida: z.string().optional().describe('Onde gravar os PDFs (aceita ~)'),
+          pastaEstado: z
+            .string()
+            .optional()
+            .describe('Onde guardar o estado; padrão ~/.local/share'),
+          emitente: z
+            .object({
+              cnpj: z.string().optional().describe('CNPJ da empresa, só dígitos'),
+              codMunicipio: z.string().optional().describe('Código IBGE do município, 7 dígitos'),
+            })
+            .optional(),
+          servico: z
+            .object({
+              cTribNac: z.string().optional().describe('Código de tributação nacional'),
+              cNBS: z.string().optional().describe('Código NBS'),
+              descricao: z.string().optional(),
+            })
+            .optional()
+            .describe('Serviço padrão das notas'),
+          simples: z
+            .object({
+              anexo: z.enum(['III', 'V']).optional(),
+              folhaMensal: z
+                .number()
+                .min(0)
+                .optional()
+                .describe('Pró-labore mais salários com encargos por mês, para o fator R'),
+              inicioAtividade: z
+                .string()
+                .optional()
+                .describe('AAAA-MM do início, se faz menos de 1 ano'),
+            })
+            .optional()
+            .describe('Perfil do Simples: dá a alíquota efetiva da nota e o DAS'),
+          percentualTributosSN: z
+            .number()
+            .optional()
+            .describe('Percentual fixo na nota, só sem perfil do Simples'),
+          nomePdf: z.string().optional(),
+          integraContador: z
+            .object({ ambiente: z.literal('demonstracao') })
+            .optional()
+            .describe('Liga declarar_simples e gerar_das; hoje só no ambiente de demonstração'),
+        },
+      },
+      (campos) =>
+        responder(async () => {
+          const c = await configurar(campos as CamposEmpresa);
+          const linhas = [
+            'Configuração gravada.',
+            `Emitente: ${c.emitente.cnpj}, município ${c.emitente.codMunicipio}`,
+            `Ambiente: ${AMBIENTES[c.ambiente]}`,
+            `Certificado: ${c.certificado}`,
+            `PDFs em: ${c.pastaSaida}`,
+            c.simples
+              ? `Simples: Anexo ${c.simples.anexo}, folha mensal ${reais(c.simples.folhaMensal)}`
+              : `Tributos do Simples na nota: ${percentual(c.percentualTributosSN ?? 0)} fixo`,
+            `Clientes: ${Object.keys(c.clientes).join(', ') || 'nenhum; cadastre com cadastrar_cliente'}`,
+            c.integraContador ? 'Integra Contador: ambiente de demonstração' : '',
+            'A senha do certificado não vai no config: no macOS, guarde no Keychain com ' +
+              '`security add-generic-password -s fiscal-mcp -a cert-password -w`; em outro sistema, ' +
+              'na variável FISCAL_MCP_CERT_PASSWORD do MCP.',
+          ];
+          return linhas.filter(Boolean).join('\n');
+        }),
+    );
+  }
+
+  servidor.registerTool(
+    'calcular_das',
+    {
+      description:
+        'Estima o DAS do Simples de uma competência pelo perfil do config: RBT12, fator R, anexo, ' +
+        'alíquota efetiva, valor e vencimento. Não transmite nada.',
+      inputSchema: {
+        competencia: z.string().optional().describe('MM/AAAA; padrão: o mês anterior'),
+      },
+    },
+    ({ competencia: texto }) =>
+      responder(async () => {
+        const c = competenciaDoDas(texto);
+        const d = await servico().calcularDas(c);
+        return comAviso([
+          `DAS estimado de ${formatarCompetencia(c)}: ${reais(d.valor)}, vence em ${d.vencimento.toLocaleDateString('pt-BR')}.`,
+          `Receita do mês: ${reais(d.receitaMes)}`,
+          `RBT12: ${reais(d.rbt12)}`,
+          `Fator R: ${percentual(d.fatorR * 100)}, Anexo ${d.anexo}`,
+          `Alíquota efetiva: ${percentual(d.aliquotaEfetiva * 100)}`,
+          'O PGDAS-D arredonda tributo por tributo; centavos de diferença são esperados.',
+          ...(d.aviso ? [`Atenção: ${d.aviso}`] : []),
+        ]);
+      }),
+  );
+
+  servidor.registerTool(
+    'declarar_simples',
+    {
+      description:
+        'Declara o PGDAS-D de uma competência pela Integra Contador do SERPRO. Sem confirmar, ' +
+        'simula (nada é transmitido) e mostra o valor calculado pelo SERPRO ao lado da estimativa ' +
+        'local; com confirmar: true, o usuário confirma na tela e a declaração é transmitida. No ' +
+        'ambiente de demonstração, receita e folha reais vão ao gateway de teste do SERPRO com o ' +
+        'CNPJ fictício dele, e a resposta é sempre a mesma.',
+      inputSchema: {
+        competencia: z.string().optional().describe('MM/AAAA; padrão: o mês anterior'),
+        confirmar: z.boolean().optional().describe('true para transmitir de verdade'),
+      },
+    },
+    ({ competencia: texto, confirmar }) =>
+      responder(async () => {
+        const c = competenciaDoDas(texto);
+        if (confirmar) exigirConfirmacaoNaTela();
+        const d = das();
+        const p = await d.previa(c);
+        const demo = p.ambiente === 'demonstracao';
+        const linhas = [
+          `Transmitir a declaração do PGDAS-D de ${formatarCompetencia(c)}: receita ${reais(p.calculo.receitaMes)}, DAS ${reais(p.totalSerpro)}?`,
+          `Ambiente: ${demo ? 'demonstração do SERPRO (dados fictícios, sem validade)' : 'produção'}`,
+          `Estimativa local: ${reais(p.calculo.valor)} (Anexo ${p.calculo.anexo}, alíquota ${percentual(p.calculo.aliquotaEfetiva * 100)})`,
+          'Declaração transmitida só se corrige por retificação.',
+          ...(p.calculo.aviso ? [`Atenção: ${p.calculo.aviso}`] : []),
+        ];
+        const diferenca = Math.abs(p.totalSerpro - p.calculo.valor);
+        if (diferenca > 1 && !demo) {
+          linhas.push(
+            `Atenção: o SERPRO calculou ${reais(diferenca)} a mais ou a menos que a estimativa.`,
+          );
+        }
+        if (!confirmar) {
+          return `Prévia (simulada, nada transmitido):\n${linhas.join('\n')}\nPara transmitir, chame de novo com confirmar: true; o usuário confirma na tela.`;
+        }
+        if (!(await confirmarNaTela(linhas))) {
+          return 'Declaração desistida pelo usuário. Nada foi transmitido.';
+        }
+        const r = await d.declarar(p);
+        return [
+          `Declaração transmitida: ${r.idDeclaracao}`,
+          r.recibo ? `Recibo: ${r.recibo}` : '',
+          r.declaracao ? `Declaração: ${r.declaracao}` : '',
+          ...r.mensagens,
+          'Gere a guia com gerar_das.',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }),
+  );
+
+  servidor.registerTool(
+    'gerar_das',
+    {
+      description:
+        'Gera o DAS (guia de pagamento) de uma competência já declarada, pela Integra Contador, e ' +
+        'grava o PDF.',
+      inputSchema: {
+        competencia: z.string().optional().describe('MM/AAAA; padrão: o mês anterior'),
+      },
+    },
+    ({ competencia: texto }) =>
+      responder(async () => {
+        const c = competenciaDoDas(texto);
+        const r = await das().gerarDas(c);
+        return [
+          `DAS de ${formatarCompetencia(c)}: ${reais(r.valores.total)}, vence em ${r.vencimento}.`,
+          `Número: ${r.numeroDocumento}`,
+          r.pdfPath ? `PDF: ${r.pdfPath}` : 'O SERPRO não devolveu o PDF.',
+          das().ambiente === 'demonstracao'
+            ? 'Ambiente de demonstração: a guia é fictícia e não serve para pagar.'
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
       }),
   );
 
