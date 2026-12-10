@@ -1,0 +1,223 @@
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type NfseEmitResult, TipoDocumento, UnreadableAuthorizedNfseError } from 'open-nfse';
+import { NfseClientFake } from 'open-nfse/testing';
+import { beforeEach, expect, test } from 'vitest';
+import type { Config } from '../src/config.js';
+import { criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
+import { type ClienteNfse, criarServicoNfse } from '../src/nfse/servico.js';
+
+const dez = { mes: 12, ano: 2026 };
+const agora = () => new Date('2026-12-10T15:00:00-03:00');
+
+function config(pasta: string): Config {
+  return {
+    emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
+    tomador: { cnpj: '99888777000100', nome: 'ACME LTDA' },
+    servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'PRESTAÇÃO DE SERVIÇOS' },
+    valorPadrao: 5000,
+    certificadoPfx: '/dev/null',
+    pastaSaida: join(pasta, 'saida'),
+    pastaEstado: join(pasta, 'estado'),
+    ambiente: 'producao-restrita',
+  };
+}
+
+let pasta: string;
+let fake: NfseClientFake<'nt004'>;
+let cfg: Config;
+
+function montar(cliente: ClienteNfse = fake) {
+  return criarServicoNfse({
+    cliente,
+    config: cfg,
+    registro: criarRegistro(cfg.pastaEstado),
+    retryStore: criarRetryStoreEmArquivo(cfg.pastaEstado),
+    agora,
+  });
+}
+
+/** NFS-e real de exemplo da open-nfse (MIT), ajustada para o emitente e o tomador do teste. */
+function notaDoPortal(chave: string, valor: number, dCompet = '2026-12-05') {
+  const xml = readFileSync(join(import.meta.dirname, 'fixtures', 'nfse-adn.xml'), 'utf8')
+    .replace('<emit><CNPJ>00574753000100', '<emit><CNPJ>11222333000181')
+    .replace('<dCompet>2026-03-03', `<dCompet>${dCompet}`)
+    .replace('<toma><CPF>01075595363</CPF>', '<toma><CNPJ>99888777000100</CNPJ>')
+    .replace('<vServ>51.60', `<vServ>${valor.toFixed(2)}`);
+  return { chave, xml };
+}
+
+function semearAdn(docs: { chave: string; xml: string }[]) {
+  fake.seed.dfe(
+    docs.map((d, i) => ({
+      nsu: 100 + i,
+      chaveAcesso: d.chave,
+      tipoDocumento: TipoDocumento.Nfse,
+      tipoEvento: null,
+      xmlDocumento: d.xml,
+      dataHoraGeracao: new Date('2026-12-05T10:00:00Z'),
+    })),
+  );
+}
+
+beforeEach(() => {
+  pasta = mkdtempSync(join(tmpdir(), 'nfse-'));
+  fake = new NfseClientFake({ layout: 'nt004' });
+  cfg = config(pasta);
+});
+
+test('prévia não emite', async () => {
+  const p = await montar().previa(dez);
+  expect(p.jaEmitida).toBeNull();
+  expect(p.valor).toBe(5000);
+  expect(p.tomador.cnpj).toBe('99888777000100');
+  expect(fake.emittedChaves).toHaveLength(0);
+});
+
+test('emite, grava PDF e registra', async () => {
+  const r = await montar().emitir(dez);
+  expect(r.status).toBe('emitida');
+  if (r.status !== 'emitida') return;
+  expect(r.pdfPath).toBe(join(cfg.pastaSaida, 'NFS-e Dez.2026.pdf'));
+  expect(existsSync(r.pdfPath)).toBe(true);
+  const notas = await criarRegistro(cfg.pastaEstado).listar(dez);
+  expect(notas.map((n) => [n.chaveAcesso, n.origem])).toEqual([[r.chaveAcesso, 'mcp']]);
+  expect(existsSync(notas[0]?.xmlPath ?? '')).toBe(true);
+});
+
+test('segunda emissão da competência é recusada', async () => {
+  const s = montar();
+  await s.emitir(dez);
+  await expect(s.emitir(dez)).rejects.toThrow(
+    'Já existe NFS-e da competência 12/2026 para 99888777000100',
+  );
+  expect(fake.emittedChaves).toHaveLength(1);
+});
+
+test('nota emitida pelo portal (ADN) bloqueia nova emissão', async () => {
+  semearAdn([notaDoPortal('PORTAL1', 5000)]);
+  await expect(montar().emitir(dez)).rejects.toThrow('Já existe NFS-e da competência 12/2026');
+  expect(fake.emittedChaves).toHaveLength(0);
+});
+
+test('falha transitória fica pendente e bloqueia nova tentativa', async () => {
+  fake.failNextEmit({ kind: 'transient', message: 'timeout' });
+  const s = montar();
+  const r = await s.emitir(dez);
+  expect(r.status).toBe('pendente');
+  await expect(s.emitir(dez)).rejects.toThrow('Há uma emissão pendente para 12/2026');
+  expect(fake.emittedChaves).toHaveLength(0);
+});
+
+test('autorizada com resposta ilegível é registrada e não reemite', async () => {
+  const ilegivel = new UnreadableAuthorizedNfseError({
+    chaveAcesso: '35503082242262060001840000000000000126120000000001',
+    idDps: 'DPS1',
+    xmlNfse: undefined,
+  } as ConstructorParameters<typeof UnreadableAuthorizedNfseError>[0]);
+  let chamadas = 0;
+  const cliente: ClienteNfse = {
+    ...fakeComoCliente(),
+    emitir: (async () => {
+      chamadas++;
+      throw ilegivel;
+    }) as ClienteNfse['emitir'],
+  };
+  const s = montar(cliente);
+  const r = await s.emitir(dez);
+  expect(r.status).toBe('autorizada-ilegivel');
+  const notas = await criarRegistro(cfg.pastaEstado).listar(dez);
+  expect(notas[0]?.situacao).toBe('autorizada-ilegivel');
+  await expect(s.emitir(dez)).rejects.toThrow('Já existe NFS-e');
+  expect(chamadas).toBe(1);
+});
+
+test('rejeição vira mensagem com o código', async () => {
+  fake.failNextEmit({ kind: 'rejection', codigo: 'E0014', descricao: 'DPS já existe' });
+  await expect(montar().emitir(dez)).rejects.toThrow(/^Rejeitada pela SEFIN \[E0014\]/);
+});
+
+test('listar soma notas do MCP e do ADN e avança o cursor', async () => {
+  const s = montar();
+  await s.emitir(dez);
+  semearAdn([notaDoPortal('PORTAL1', 5000)]);
+  const r = await s.listar(dez);
+  expect(r.notas).toHaveLength(2);
+  expect(r.total).toBe(10000);
+  expect(await criarRegistro(cfg.pastaEstado).ultimoNsu()).toBeGreaterThan(0);
+});
+
+function fakeComoCliente(): ClienteNfse {
+  return {
+    emitir: fake.emitir.bind(fake) as ClienteNfse['emitir'],
+    fetchByNsu: fake.fetchByNsu.bind(fake),
+    replayPendingEvents: fake.replayPendingEvents.bind(fake),
+    gerarDanfse: fake.gerarDanfse.bind(fake),
+  };
+}
+
+test('nota do ADN de outro mês ou de outro emitente não conta', async () => {
+  const outroEmitente = notaDoPortal('PORTAL2', 500);
+  outroEmitente.xml = outroEmitente.xml.replace(
+    '<emit><CNPJ>11222333000181',
+    '<emit><CNPJ>11222333000181',
+  );
+  semearAdn([
+    notaDoPortal('PORTAL1', 5000, '2026-11-30'),
+    outroEmitente,
+    notaDoPortal('PORTAL3', 5000, '2026-12-01'),
+  ]);
+  const r = await montar().listar(dez);
+  expect(r.notas.map((n) => n.chaveAcesso)).toEqual(['PORTAL3']);
+});
+
+test('reenvio autorizado da pendente é registrado e impede nova emissão', async () => {
+  fake.failNextEmit({ kind: 'transient', message: 'timeout' });
+  const s1 = montar();
+  expect((await s1.emitir(dez)).status).toBe('pendente');
+  const pendente = (await criarRetryStoreEmArquivo(cfg.pastaEstado).list())[0];
+  // Emissão real num fake à parte, para ter um NfseEmitResult legítimo.
+  const outro = new NfseClientFake({ layout: 'nt004' });
+  const ok = await criarServicoNfse({
+    cliente: outro,
+    config: { ...cfg, pastaSaida: join(pasta, 'o'), pastaEstado: join(pasta, 'o') },
+    registro: criarRegistro(join(pasta, 'o')),
+    retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
+    agora,
+  }).emitir(dez);
+  if (ok.status !== 'emitida' || !pendente) throw new Error('fixture');
+  let emitiu = 0;
+  const cliente: ClienteNfse = {
+    ...fakeComoCliente(),
+    emitir: (async () => {
+      emitiu++;
+      throw new Error('não deveria emitir');
+    }) as ClienteNfse['emitir'],
+    replayPendingEvents: async (store) => {
+      await store?.delete(pendente.id);
+      return [
+        {
+          id: pendente.id,
+          status: 'success_emission',
+          emission: emissaoDoFake(outro, ok.chaveAcesso),
+        },
+      ];
+    },
+  };
+  await expect(montar(cliente).emitir(dez)).rejects.toThrow(
+    'Já existe NFS-e da competência 12/2026',
+  );
+  expect(emitiu).toBe(0);
+  const notas = await criarRegistro(cfg.pastaEstado).listar(dez);
+  expect(notas).toHaveLength(1);
+  expect(existsSync(join(cfg.pastaSaida, 'NFS-e Dez.2026.pdf'))).toBe(true);
+});
+
+/** O fake guarda o NfseEmitResult completo só no estado interno. */
+function emissaoDoFake(f: NfseClientFake<'nt004'>, chave: string): NfseEmitResult {
+  const estado = (f as unknown as { state: { emitted: Map<string, NfseEmitResult> } }).state;
+  const r = estado.emitted.get(chave);
+  if (!r) throw new Error('fixture');
+  return r;
+}
