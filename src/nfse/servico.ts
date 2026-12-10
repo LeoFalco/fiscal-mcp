@@ -273,6 +273,9 @@ export function criarServicoNfse(deps: {
           },
         },
         serie: SERIE,
+        // A SEFIN de produção roda segundos atrás e recusa dhEmi no futuro dela (E0008).
+        // shortcut: no 1º minuto do dia o dhEmi cai na véspera do dCompet; emitir de madrugada é improvável.
+        dhEmi: new Date(agora().getTime() - 60_000),
         dCompet: dCompet(c),
         servico: { ...config.servico },
         valores: { vServ: valor, pTotTribSN: config.percentualTributosSN },

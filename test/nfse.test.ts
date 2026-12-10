@@ -353,3 +353,10 @@ test('rejeição mostra o complemento da SEFIN', async () => {
     "Falha no esquema XML do DF-e. (campo 'pTotTribSN' inválido)",
   );
 });
+
+test('dhEmi sai 1 minuto antes de agora, para a SEFIN com relógio atrasado não recusar (E0008)', async () => {
+  const r = await montar().emitir(dez);
+  if (r.status !== 'emitida') throw new Error('não emitiu');
+  const dhEmi = emissaoDoFake(fake, r.chaveAcesso).nfse.infNFSe.DPS.infDPS.dhEmi;
+  expect(dhEmi.getTime()).toBe(agora().getTime() - 60_000);
+});
