@@ -120,13 +120,16 @@ export function criarServicoNfse(deps: {
     return notas.find((n) => n.tomadorCnpj === config.tomador.cnpj) ?? null;
   }
 
-  /** Data de competência: hoje no mês corrente; último dia do mês para meses passados. */
+  /**
+   * Data de competência: hoje no mês corrente; último dia do mês para meses passados.
+   * Meia-noite local, porque a open-nfse formata a data no fuso local.
+   */
   function dCompet(c: Competencia): Date {
     const hoje = agora();
     if (mesmaCompetencia(c, competenciaDeData(hoje))) {
-      return new Date(Date.UTC(hoje.getFullYear(), hoje.getMonth(), hoje.getDate()));
+      return new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
     }
-    return new Date(Date.UTC(c.ano, c.mes, 0));
+    return new Date(c.ano, c.mes, 0);
   }
 
   async function registrarAutorizada(

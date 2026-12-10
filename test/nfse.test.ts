@@ -229,3 +229,16 @@ test('ME/EPP informa o percentual aproximado do Simples (pTotTribSN)', async () 
   const trib = emissaoDoFake(fake, r.chaveAcesso).nfse.infNFSe.DPS.infDPS.valores.trib;
   expect(trib?.totTrib).toEqual({ pTotTribSN: 6 });
 });
+
+test('dCompet é o dia de hoje no fuso local, e o último dia nos meses passados', async () => {
+  const s = montar();
+  const r = await s.emitir(dez);
+  if (r.status !== 'emitida') throw new Error('não emitiu');
+  const d = emissaoDoFake(fake, r.chaveAcesso).nfse.infNFSe.DPS.infDPS.dCompet;
+  expect([d.getFullYear(), d.getMonth() + 1, d.getDate()]).toEqual([2026, 12, 10]);
+  cfg = { ...cfg, tomador: { ...cfg.tomador, cnpj: '11222333000181' } };
+  const r2 = await montar().emitir({ mes: 11, ano: 2026 });
+  if (r2.status !== 'emitida') throw new Error('não emitiu');
+  const d2 = emissaoDoFake(fake, r2.chaveAcesso).nfse.infNFSe.DPS.infDPS.dCompet;
+  expect([d2.getFullYear(), d2.getMonth() + 1, d2.getDate()]).toEqual([2026, 11, 30]);
+});
