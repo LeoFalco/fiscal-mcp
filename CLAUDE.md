@@ -52,4 +52,8 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
 - Título em Conventional Commits em português (`feat: ...`, `fix(nfse): ...`); vira o assunto do
   commit.
 - Seguir `.github/pull_request_template.md`, incluindo o risco para a emissão em produção.
+- Mudança que toca a SEFIN ou o ADN (`src/nfse/`, `src/server.ts`, `src/config.ts`, `src/simples.ts`):
+  antes de abrir o PR, rodar `npm run teste:restrita [cliente]` e marcar a caixa da produção
+  restrita. O script usa uma cópia do config forçada para `producao-restrita`, emite, baixa e
+  cancela uma nota de teste e aceita sozinho só perguntas desse ambiente.
 - Merge pela skill `.claude/skills/pr-merge`, só a pedido explícito.
