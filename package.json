@@ -1,13 +1,27 @@
 {
   "name": "fiscal-mcp",
   "version": "0.1.0",
-  "description": "MCP local para emitir a NFS-e mensal e gerar o DAS do Simples Nacional.",
+  "description": "Servidor MCP para emitir NFS-e no Sistema Nacional NFS-e, para PJ do Simples Nacional.",
   "license": "MIT",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LeoFalco/fiscal-mcp.git"
+  },
+  "keywords": [
+    "mcp",
+    "nfse",
+    "nfs-e",
+    "nota fiscal",
+    "simples nacional",
+    "model-context-protocol"
+  ],
   "type": "module",
   "bin": {
     "fiscal-mcp": "dist/index.js"
   },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=22.19"
   },
@@ -16,8 +30,9 @@
     "format": "biome check --write .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json",
-    "check": "npm run lint && npm run typecheck && npm run test && npm run build"
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "check": "npm run lint && npm run typecheck && npm run test && npm run build",
+    "prepublishOnly": "npm run check"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

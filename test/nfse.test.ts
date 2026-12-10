@@ -127,7 +127,7 @@ test('falha transitória fica pendente e bloqueia nova tentativa', async () => {
 
 test('autorizada com resposta ilegível é registrada e não reemite', async () => {
   const ilegivel = new UnreadableAuthorizedNfseError({
-    chaveAcesso: '35503082242262060001840000000000000126120000000001',
+    chaveAcesso: '35503082211222333000181000000000000126120000000001',
     idDps: 'DPS1',
     xmlNfse: undefined,
   } as ConstructorParameters<typeof UnreadableAuthorizedNfseError>[0]);

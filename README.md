@@ -1,57 +1,136 @@
 # fiscal-mcp
 
-MCP local para emitir a NFS-e mensal no Sistema Nacional NFS-e (e, na fase 2, gerar o DAS do
-Simples Nacional pela API Integra Contador). Desenho em [`docs/design.md`](docs/design.md).
+Servidor MCP que emite NFS-e pelo [Sistema Nacional NFS-e](https://www.gov.br/nfse) direto da
+conversa com o seu assistente (Claude Code, Claude Desktop ou outro cliente MCP). Feito para
+PJ do Simples Nacional (ME/EPP) que presta serviço para alguns clientes fixos e emite uma nota
+por cliente por mês.
+
+Por baixo usa a [`open-nfse`](https://www.npmjs.com/package/open-nfse): monta a DPS, assina
+com o seu certificado A1 e transmite à SEFIN Nacional. O DANFSe sai em PDF na pasta que você
+escolher.
+
+> **Aviso:** a nota fiscal é um documento com efeito tributário. Teste primeiro na produção
+> restrita (`"ambiente": "producao-restrita"`), confira a prévia antes de confirmar e, na
+> dúvida, fale com o seu contador. O software vem sem garantia (licença MIT).
 
 ## Ferramentas
 
-| Ferramenta           | O que faz                                                                                                                                                                                     |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `emitir_nfse`        | Sem `confirmar`, mostra a prévia. Com `confirmar: true`, emite, gera o PDF (DANFSe) e guarda o XML. Recusa se a competência já tiver nota para o tomador, inclusive nota emitida pelo portal. |
-| `listar_nfse_do_mes` | Lista as notas de uma competência (`MM/AAAA`), juntando as do MCP e as do portal (ADN), e soma a receita.                                                                                     |
+| Ferramenta           | O que faz                                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `emitir_nfse`        | Sem `confirmar`, mostra a prévia. Com `confirmar: true`, emite, gera o PDF e guarda o XML. Recusa se o cliente já tiver nota na competência, inclusive emitida pelo portal; `mesmoAssim: true` libera uma segunda nota de propósito. |
+| `listar_nfse_do_mes` | Lista as notas de uma competência (`MM/AAAA`), do MCP e do portal (ADN), e soma a receita. Aceita `cliente` para filtrar.                                                                                                            |
+
+Parâmetros de `emitir_nfse`: `cliente` (apelido no config; obrigatório se houver mais de um),
+`competencia` (`MM/AAAA`, padrão: mês atual), `valor` (padrão: o `valorPadrao` do cliente),
+`confirmar` e `mesmoAssim`.
+
+## Requisitos
+
+- Node.js 22.19 ou mais novo.
+- Certificado digital A1 (`.pfx` ou `.p12`) do CNPJ emitente.
+- O município do emitente precisa ter aderido ao Sistema Nacional NFS-e.
 
 ## Instalação
 
-1. Certificado A1 do CNPJ:
+### 1. Certificado
 
-   ```bash
-   mkdir -p ~/.config/fiscal-mcp
-   cp "<arquivo>.pfx" ~/.config/fiscal-mcp/cert.pfx && chmod 600 ~/.config/fiscal-mcp/cert.pfx
-   ```
+Guarde o `.pfx` num lugar só seu, por exemplo `~/.config/fiscal-mcp/cert.p12`, com permissão
+restrita (`chmod 600` no macOS e Linux).
 
-2. Senha do certificado no Keychain (o comando pede a senha; ela não fica no histórico):
+### 2. Senha do certificado
+
+O MCP procura a senha nesta ordem:
+
+1. Variável de ambiente `FISCAL_MCP_CERT_PASSWORD`, em qualquer sistema. Defina-a no bloco
+   `env` do cliente MCP, não num arquivo versionado.
+2. No macOS, o Keychain (o comando pede a senha e ela não fica no histórico do shell):
 
    ```bash
    security add-generic-password -s fiscal-mcp -a cert-password -w
    ```
 
-3. `~/.config/fiscal-mcp/config.json`:
+### 3. Configuração
 
-   ```json
-   {
-     "certificadoPfx": "/Users/<você>/.config/fiscal-mcp/cert.pfx",
-     "pastaSaida": "/Users/<você>/Documents/fiscal-mcp/notas",
-     "ambiente": "producao-restrita"
-   }
-   ```
+Por padrão o arquivo fica em `~/.config/fiscal-mcp/config.json`. A variável `FISCAL_MCP_CONFIG`
+aponta para outro caminho.
 
-   Os demais campos têm padrão (emitente, tomador ACME, serviço 01.01.01, NBS 115025000, valor
-   R$ 5.000,00, `percentualTributosSN` 6). Troque `ambiente` para `producao` só depois de uma
-   emissão de teste bem-sucedida na produção restrita.
+```json
+{
+  "certificado": "/home/voce/.config/fiscal-mcp/cert.p12",
+  "ambiente": "producao-restrita",
+  "pastaSaida": "/home/voce/Documentos/notas",
+  "emitente": { "cnpj": "11222333000181", "codMunicipio": "3550308" },
+  "percentualTributosSN": 6,
+  "servico": {
+    "cTribNac": "010101",
+    "cNBS": "115025000",
+    "descricao": "Desenvolvimento de software sob encomenda"
+  },
+  "clientes": {
+    "acme": { "cnpj": "99888777000100", "nome": "ACME LTDA", "valorPadrao": 5000 },
+    "beta": {
+      "cnpj": "11444777000161",
+      "nome": "BETA LTDA",
+      "valorPadrao": 800,
+      "servico": { "cTribNac": "010701", "cNBS": "115013000", "descricao": "Suporte técnico" }
+    }
+  },
+  "nomePdf": "NFS-e {numero} {cliente} {AAAA}-{MM}.pdf"
+}
+```
 
-4. Build e registro no Claude Code:
+| Campo                  | O que é                                                                                                                                      |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `certificado`          | Caminho do `.pfx` ou `.p12`.                                                                                                                 |
+| `ambiente`             | `producao-restrita` (teste, sem validade) ou `producao`. O teste guarda estado e PDFs numa subpasta à parte.                                 |
+| `pastaSaida`           | Onde os PDFs são gravados.                                                                                                                   |
+| `pastaEstado`          | Opcional. Contador de DPS, pendências, registro de notas e XMLs. Padrão: `~/.local/share/fiscal-mcp`.                                        |
+| `emitente`             | CNPJ (14 dígitos, sem pontuação) e código IBGE do município (7 dígitos).                                                                     |
+| `percentualTributosSN` | Percentual aproximado dos tributos do Simples na nota, exigido para ME/EPP. Use a alíquota efetiva do seu DAS.                               |
+| `servico`              | Código de tributação nacional (`cTribNac`), NBS e descrição. Vale para todos os clientes que não tiverem o próprio.                          |
+| `clientes`             | Um apelido por cliente, com CNPJ, nome, `valorPadrao` em reais e, se quiser, um `servico` próprio. Dois apelidos não podem ter o mesmo CNPJ. |
+| `nomePdf`              | Opcional. Modelo do nome do PDF, com `{numero}`, `{cliente}`, `{AAAA}`, `{MM}` e `{Mmm}` (mês abreviado: Jan, Fev...).                       |
 
-   ```bash
-   npm ci && npm run build
-   claude mcp add -s user fiscal-mcp -- node ~/fiscal-mcp/dist/index.js
-   ```
+Troque `ambiente` para `producao` só depois de uma emissão de teste bem-sucedida.
 
-O estado (contador de DPS, pendentes, notas e XML) fica em `~/.local/share/fiscal-mcp/`.
+### 4. Registro no cliente MCP
+
+Claude Code:
+
+```bash
+claude mcp add -s user fiscal-mcp -- npx -y fiscal-mcp
+```
+
+Para passar a senha por variável:
+
+```bash
+claude mcp add -s user fiscal-mcp -e FISCAL_MCP_CERT_PASSWORD=... -- npx -y fiscal-mcp
+```
+
+Claude Desktop e outros clientes: registre o comando `npx -y fiscal-mcp`, com a variável no
+bloco `env` se for usá-la.
+
+## Como funciona a trava contra nota em dobro
+
+Antes de emitir, o MCP baixa do ADN (Ambiente de Dados Nacional) as notas novas do emitente,
+inclusive as feitas pelo portal, e confere se o cliente já tem nota na competência. Uma nota que
+volta ilegível do ADN não diz o tomador, então conta como existente para todos os clientes
+daquele mês: a prévia avisa, e `mesmoAssim: true` libera. Se a SEFIN não responder, a DPS fica
+guardada e é reenviada na próxima chamada antes de qualquer nota nova, para não gerar duas.
+
+## Limitações
+
+- Só CNPJ como tomador, só emissão (sem cancelamento ou substituição) e só ME/EPP do Simples
+  Nacional.
+- O ADN de produção às vezes derruba a conexão. Repetir a chamada resolve.
 
 ## Desenvolvimento
 
 ```bash
+npm ci
 npm run check   # lint (Biome), typecheck, testes (Vitest) e build
 ```
 
-A CI roda o mesmo em todo push e pull request, só com fakes: nada de certificado nem SEFIN.
+A CI roda o mesmo no Linux, no macOS e no Windows, só com fakes: nada de certificado nem SEFIN.
+
+Desenho e decisões em [`docs/design.md`](docs/design.md).
