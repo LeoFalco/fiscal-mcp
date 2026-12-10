@@ -96,7 +96,11 @@ export function criarServidor(
           );
         }
         const decisao = await servidor.server.elicitInput({
-          message: `Emitir esta NFS-e?\n${resumo(p).join('\n')}`,
+          // O Claude Code mostra só as 3 primeiras linhas: o que importa vai nelas.
+          message: [
+            `Emitir NFS-e de ${reais(p.valor)} para ${p.cliente} em ${formatarCompetencia(p.competencia)}?`,
+            ...resumo(p).slice(1),
+          ].join('\n'),
           requestedSchema: { type: 'object', properties: {} },
         });
         if (decisao.action !== 'accept')
