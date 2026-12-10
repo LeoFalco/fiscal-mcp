@@ -328,3 +328,16 @@ test('I3: documento ilegível de terceiro é ignorado; o próprio fica registrad
     [proprio.chave, 'autorizada-ilegivel'],
   ]);
 });
+
+test('consulta ao ADN informa o CNPJ do emitente', async () => {
+  const chamadas: Parameters<ClienteNfse['fetchByNsu']>[0][] = [];
+  const cliente: ClienteNfse = {
+    ...fakeComoCliente(),
+    fetchByNsu: async (p) => {
+      chamadas.push(p);
+      return fake.fetchByNsu(p);
+    },
+  };
+  await montar(cliente).listar(dez);
+  expect(chamadas[0]).toMatchObject({ cnpjConsulta: cfg.emitente.cnpj });
+});

@@ -82,7 +82,8 @@ export function criarServicoNfse(deps: {
   async function sincronizarAdn(): Promise<void> {
     let ultimoNsu = await registro.ultimoNsu();
     for (;;) {
-      const r = await cliente.fetchByNsu({ ultimoNsu });
+      // Sem cnpjConsulta o ADN deduz o contribuinte pelo certificado e, com e-CNPJ de MEI, rejeita sem motivo.
+      const r = await cliente.fetchByNsu({ ultimoNsu, cnpjConsulta: config.emitente.cnpj });
       if (r.status === StatusDistribuicao.Rejeicao) {
         const motivos = r.erros.map((e) => `${e.codigo ?? ''} ${e.descricao ?? ''}`.trim());
         throw new Error(
