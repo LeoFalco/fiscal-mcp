@@ -68,18 +68,15 @@ export function criarServicoNfse(deps: {
     competencia: Competencia;
     tomadorCnpj: string;
     valor: number;
-    prestadorCnpj: string;
   } {
     const inf = nfse.infNFSe.DPS.infDPS;
     const d = inf.dCompet;
     const toma = inf.toma?.identificador;
-    const prest = nfse.infNFSe.emit.identificador;
     return {
       // parseNfseXml devolve meia-noite de Brasília; o index fixa esse fuso (src/fuso.ts).
       competencia: competenciaDeData(d),
       tomadorCnpj: toma && 'CNPJ' in toma ? toma.CNPJ : '',
       valor: inf.valores.vServPrest.vServ,
-      prestadorCnpj: 'CNPJ' in prest ? prest.CNPJ : '',
     };
   }
 
@@ -115,11 +112,13 @@ export function criarServicoNfse(deps: {
             situacao: 'autorizada',
           };
         } catch {
+          // O AAMM da chave é o mês da emissão, não o da competência: só vale sem a DPS legível.
+          const dps = dadosDaDps(doc.xmlDocumento);
           nota = {
             chaveAcesso: doc.chaveAcesso,
-            competencia: competenciaDaChave(doc.chaveAcesso),
-            tomadorCnpj: null,
-            valor: 0,
+            competencia: dps?.competencia ?? competenciaDaChave(doc.chaveAcesso),
+            tomadorCnpj: dps?.tomadorCnpj ?? null,
+            valor: dps?.valor ?? 0,
             xmlPath,
             pdfPath: null,
             origem: 'adn',
@@ -157,7 +156,7 @@ export function criarServicoNfse(deps: {
 
   function apelidoDoCnpj(cnpj: string | null): string {
     const achado = Object.entries(config.clientes).find(([, cl]) => cl.cnpj === cnpj);
-    return achado?.[0] ?? cnpj ?? 'cliente';
+    return achado?.[0] || cnpj || 'tomador sem CNPJ';
   }
 
   function caminhoLivre(nome: string): string {
@@ -361,6 +360,7 @@ export function criarServicoNfse(deps: {
   /** Apelido do cliente com o CNPJ, ou só o CNPJ quando não é cliente do config. */
   function nomeDoTomador(cnpj: string | null): string {
     if (cnpj === null) return 'tomador desconhecido (nota ilegível)';
+    if (cnpj === '') return 'tomador sem CNPJ';
     const apelido = apelidoDoCnpj(cnpj);
     return apelido === cnpj ? cnpj : `${apelido} (${cnpj})`;
   }

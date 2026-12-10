@@ -3,6 +3,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
+/** O JSON não passa por shell, então ~ chegaria literal e viraria uma pasta chamada "~". */
+const caminho = z
+  .string()
+  .min(1)
+  .transform((p) => p.replace(/^~(?=$|[\\/])/, homedir()));
+
 const cnpj = z.string().regex(/^\d{14}$/, 'CNPJ com 14 dígitos, sem pontuação');
 
 const servico = z.object({
@@ -19,10 +25,10 @@ const cliente = z.object({
 });
 
 const esquema = z.object({
-  certificado: z.string().min(1),
+  certificado: caminho,
   ambiente: z.enum(['producao', 'producao-restrita']).default('producao'),
-  pastaSaida: z.string().min(1),
-  pastaEstado: z.string().default(join(homedir(), '.local', 'share', 'fiscal-mcp')),
+  pastaSaida: caminho,
+  pastaEstado: caminho.default(join(homedir(), '.local', 'share', 'fiscal-mcp')),
   emitente: z.object({
     cnpj,
     codMunicipio: z.string().regex(/^\d{7}$/, 'código IBGE com 7 dígitos'),

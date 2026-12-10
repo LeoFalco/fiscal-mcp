@@ -33,7 +33,11 @@ async function lerJson<T>(caminho: string, vazio: T, reviver?: (k: string, v: un
   }
 }
 
-/** Serializa leitura-modificação-escrita de um arquivo dentro do processo. */
+/**
+ * Serializa leitura-modificação-escrita de um arquivo dentro do processo.
+ * shortcut: duas sessões gravando no mesmo milissegundo perdem uma das escritas (a nota volta pelo
+ * ADN); trocar por trava entre processos se o uso passar a ter muitas sessões em paralelo.
+ */
 function fila() {
   let cauda: Promise<unknown> = Promise.resolve();
   return <T>(tarefa: () => Promise<T>): Promise<T> => {

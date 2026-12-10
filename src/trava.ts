@@ -15,6 +15,12 @@ function vivo(pid: number): boolean {
  * mesmo processo. Trava de processo que já morreu é retomada.
  */
 export async function comTrava<T>(caminho: string, tarefa: () => Promise<T>): Promise<T> {
+  // O PID de um processo que caiu pode ser reaproveitado por outro programa: o caminho deixa apagar à mão.
+  const ocupada = () =>
+    new Error(
+      `Já há uma emissão em andamento. Espere ela terminar e tente de novo. ` +
+        `Se nenhuma estiver em andamento, apague ${caminho}.`,
+    );
   await mkdir(dirname(caminho), { recursive: true });
   for (let tentativa = 0; ; tentativa++) {
     try {
@@ -24,11 +30,11 @@ export async function comTrava<T>(caminho: string, tarefa: () => Promise<T>): Pr
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || tentativa > 0) {
-        throw new Error('Já há uma emissão em andamento. Espere ela terminar e tente de novo.');
+        throw ocupada();
       }
       const dono = Number(await readFile(caminho, 'utf8').catch(() => 'NaN'));
       if (Number.isFinite(dono) && vivo(dono)) {
-        throw new Error('Já há uma emissão em andamento. Espere ela terminar e tente de novo.');
+        throw ocupada();
       }
       await rm(caminho, { force: true });
     }

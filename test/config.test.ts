@@ -101,3 +101,21 @@ test('ambiente padrão é produção', () => {
   const { ambiente: _, ...semAmbiente } = minimo;
   expect(carregarConfig(arquivo(semAmbiente)).ambiente).toBe('producao');
 });
+
+test('~ no início dos caminhos vira a pasta pessoal', async () => {
+  const { homedir } = await import('node:os');
+  const cfg = carregarConfig(
+    arquivo({
+      ...minimo,
+      ambiente: 'producao',
+      certificado: '~/cert.p12',
+      pastaSaida: '~/notas',
+      pastaEstado: '~',
+    }),
+  );
+  expect([cfg.certificado, cfg.pastaSaida, cfg.pastaEstado]).toEqual([
+    join(homedir(), 'cert.p12'),
+    join(homedir(), 'notas'),
+    homedir(),
+  ]);
+});
