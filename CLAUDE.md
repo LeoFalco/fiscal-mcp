@@ -24,8 +24,8 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
 - `src/index.ts` monta tudo: config → estado em arquivo → `NfseClient` real embrulhado em
   `clientePreguicoso` (certificado/senha só são lidos na primeira chamada, para o erro aparecer na
   conversa e não derrubar o MCP) → `criarServicoNfse` → `criarServidor`.
-- `src/server.ts`: as duas ferramentas MCP (`emitir_nfse`, `listar_nfse_do_mes`) e o texto das
-  respostas. Erros viram `isError` via `responder`.
+- `src/server.ts`: as ferramentas MCP e o texto das respostas. Erros viram `isError` via
+  `responder`; o que transmite à SEFIN passa por `confirmarNaTela`.
 - `src/nfse/servico.ts`: a regra de negócio (prévia, emissão, listagem). Recebe tudo por injeção,
   por isso é testável com fakes.
 - `src/estado.ts`: contador de nDPS, `RetryStore` e registro de notas em JSON com escrita atômica;
@@ -36,7 +36,7 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
 
 ## Invariantes que não podem quebrar
 
-- Emitir só depois de `elicitInput` aceito pelo usuário; `confirmar: true` vem do modelo e não
+- Emitir e cancelar só depois de `elicitInput` aceito pelo usuário; `confirmar: true` vem do modelo e não
   basta. Cliente sem capability `elicitation` não emite.
 - Nada de nota em dobro: a emissão roda sob a trava e só sai depois de resolver as DPS pendentes e
   conferir o ADN (salvo `mesmoAssim`). Os passos e o porquê estão em `docs/design.md`.

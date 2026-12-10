@@ -19,5 +19,7 @@ export function clientePreguicoso(criar: () => Promise<ClienteNfse>): ClienteNfs
     fetchByNsu: async (p) => (await obter()).fetchByNsu(p),
     replayPendingEvents: async (s) => (await obter()).replayPendingEvents(s),
     gerarDanfse: async (n, o) => (await obter()).gerarDanfse(n, o),
+    cancelar: async (p) => (await obter()).cancelar(p),
+    fetchByChave: async (c) => (await obter()).fetchByChave(c),
   };
 }

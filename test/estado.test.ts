@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PendingEvent } from 'open-nfse';
@@ -90,4 +90,13 @@ test('registro não duplica a mesma chave', async () => {
   await r.adicionar(n);
   await r.adicionar(n);
   expect(await r.listar({ mes: 12, ano: 2026 })).toHaveLength(1);
+});
+
+test('cursor gravado antes da leitura de eventos volta a zero uma vez', async () => {
+  const p = mkdtempSync(join(tmpdir(), 'nsu-'));
+  writeFileSync(join(p, 'nsu.json'), JSON.stringify({ ultimoNsu: 80 }));
+  const r = criarRegistro(p);
+  expect(await r.ultimoNsu()).toBe(0);
+  await r.salvarUltimoNsu(90);
+  expect(await r.ultimoNsu()).toBe(90);
 });

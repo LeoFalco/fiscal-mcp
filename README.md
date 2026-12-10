@@ -15,10 +15,16 @@ escolher.
 
 ## Ferramentas
 
-| Ferramenta           | O que faz                                                                                                                                                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `emitir_nfse`        | Sem `confirmar`, mostra a prévia. Com `confirmar: true`, emite, gera o PDF e guarda o XML. Recusa se o cliente já tiver nota na competência, inclusive emitida pelo portal; `mesmoAssim: true` libera uma segunda nota de propósito. |
-| `listar_nfse_do_mes` | Lista as notas de uma competência (`MM/AAAA`), do MCP e do portal (ADN), e soma a receita. Aceita `cliente` para filtrar.                                                                                                            |
+| Ferramenta           | O que faz                                                                                                                                                                                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `emitir_nfse`        | Sem `confirmar`, mostra a prévia. Com `confirmar: true`, emite, gera o PDF e guarda o XML. Recusa se o cliente já tiver nota na competência, inclusive emitida pelo portal; `mesmoAssim: true` libera uma segunda nota de propósito.                                                                     |
+| `listar_nfse_do_mes` | Lista as notas de uma competência (`MM/AAAA`), do MCP e do portal (ADN), e soma a receita sem as canceladas. Aceita `cliente` para filtrar.                                                                                                                                                              |
+| `cancelar_nfse`      | Cancela uma nota pela chave de acesso, com `motivo` (`erro-emissao`, `servico-nao-prestado` ou `outros`) e `justificativa` (15 a 255 caracteres). Mesma regra da emissão: sem `confirmar`, só mostra; com `confirmar: true`, você aceita na tela. Cancelada, a competência fica livre para a nota certa. |
+| `baixar_nfse`        | Devolve o PDF de uma nota pela chave. Se o arquivo sumiu, busca a nota na SEFIN e gera de novo.                                                                                                                                                                                                          |
+| `resumo_faturamento` | Receita bruta dos 12 meses anteriores à competência (RBT12, a base da alíquota do DAS), mês a mês, e o acumulado do ano frente ao teto do Simples.                                                                                                                                                       |
+| `cadastrar_cliente`  | Grava um tomador novo (apelido, CNPJ, nome e `valorPadrao`) no arquivo de config, com o serviço padrão. Não altera cliente existente.                                                                                                                                                                    |
+
+A prévia, a listagem e o resumo avisam quando o certificado vence em 30 dias ou menos.
 
 Parâmetros de `emitir_nfse`: `cliente` (apelido no config; obrigatório se houver mais de um),
 `competencia` (`MM/AAAA`, padrão: mês atual), `valor` (padrão: o `valorPadrao` do cliente),
@@ -132,11 +138,11 @@ inclusive as feitas pelo portal, e confere se o cliente já tem nota na competê
 volta ilegível do ADN não diz o tomador, então conta como existente para todos os clientes
 daquele mês: a prévia avisa, e `mesmoAssim: true` libera. Se a SEFIN não responder, a DPS fica
 guardada e é reenviada na próxima chamada antes de qualquer nota nova, para não gerar duas.
+Nota cancelada, pelo MCP ou pelo portal, deixa de contar.
 
 ## Limitações
 
-- Só CNPJ como tomador, só emissão (sem cancelamento ou substituição) e só ME/EPP do Simples
-  Nacional.
+- Só CNPJ como tomador, sem substituição de nota e só ME/EPP do Simples Nacional.
 - O ADN de produção às vezes derruba a conexão. Repetir a chamada resolve.
 
 ## Desenvolvimento
