@@ -7,15 +7,27 @@ export function cnpjDaChave(chave: string): string {
   return chave.slice(9, 23);
 }
 
+/** Número da NFS-e (nNFSe) sem zeros à esquerda. */
+export function numeroDaChave(chave: string): string {
+  return chave.slice(23, 36).replace(/^0+(?=.)/, '');
+}
+
 export function competenciaDaChave(chave: string): Competencia {
   const aamm = chave.slice(36, 40);
   return { ano: 2000 + Number(aamm.slice(0, 2)), mes: Number(aamm.slice(2, 4)) };
 }
 
-/** Competência e valor de uma DPS assinada, para reenvios cuja resposta veio ilegível. */
-export function dadosDaDps(xml: string): { competencia: Competencia; valor: number } | undefined {
+/** Competência, valor e tomador de uma DPS assinada, para reenvios cuja resposta veio ilegível. */
+export function dadosDaDps(
+  xml: string,
+): { competencia: Competencia; valor: number; tomadorCnpj: string | null } | undefined {
   const d = /<dCompet>(\d{4})-(\d{2})-\d{2}<\/dCompet>/.exec(xml);
   const v = /<vServ>([\d.]+)<\/vServ>/.exec(xml);
   if (!d || !v) return undefined;
-  return { competencia: { ano: Number(d[1]), mes: Number(d[2]) }, valor: Number(v[1]) };
+  const t = /<toma>\s*<CNPJ>(\d{14})<\/CNPJ>/.exec(xml);
+  return {
+    competencia: { ano: Number(d[1]), mes: Number(d[2]) },
+    valor: Number(v[1]),
+    tomadorCnpj: t?.[1] ?? null,
+  };
 }

@@ -29,39 +29,52 @@ export function criarServidor(
     'emitir_nfse',
     {
       description:
-        'Emite a NFS-e mensal para a ACME no Sistema Nacional NFS-e. Sem confirmar, só mostra a prévia; ' +
-        'com confirmar: true, transmite. Recusa se a competência já tiver nota.',
+        'Emite a NFS-e de um cliente do config no Sistema Nacional NFS-e. Sem confirmar, só mostra a ' +
+        'prévia; com confirmar: true, transmite. Recusa se o cliente já tiver nota na competência, ' +
+        'a menos que mesmoAssim seja true.',
       inputSchema: {
+        cliente: z
+          .string()
+          .optional()
+          .describe('Apelido do cliente no config; obrigatório se houver mais de um'),
         competencia: z.string().optional().describe('MM/AAAA; padrão: mês atual'),
         valor: z
           .number()
           .positive()
           .optional()
-          .describe('Valor do serviço em reais; padrão: o do config'),
+          .describe('Valor do serviço em reais; padrão: o valorPadrao do cliente'),
         confirmar: z.boolean().optional().describe('true para emitir de verdade'),
+        mesmoAssim: z
+          .boolean()
+          .optional()
+          .describe('true para emitir uma segunda nota ao mesmo cliente na mesma competência'),
       },
     },
-    ({ competencia: texto, valor, confirmar }) =>
+    ({ cliente, competencia: texto, valor, confirmar, mesmoAssim }) =>
       responder(async () => {
         const c = competencia(texto);
         if (!confirmar) {
-          const p = await servico.previa(c, valor);
+          const p = await servico.previa(c, cliente, valor);
           const linhas = [
-            `Prévia da NFS-e de ${formatarCompetencia(c)}:`,
+            `Prévia da NFS-e de ${formatarCompetencia(c)} para ${p.cliente}:`,
             `Tomador: ${p.tomador.nome} (${p.tomador.cnpj})`,
             `Serviço: ${p.servico}`,
             `Valor: ${reais(p.valor)}`,
           ];
-          if (p.jaEmitida) {
+          for (const n of p.existentes) {
+            const quem = n.tomadorCnpj ? '' : ' (ilegível, tomador desconhecido)';
             linhas.push(
-              `Atenção: já existe nota desta competência (chave ${p.jaEmitida.chaveAcesso}).`,
+              `Atenção: já existe nota nesta competência${quem}, chave ${n.chaveAcesso}.`,
             );
-          } else {
-            linhas.push('Para emitir, chame de novo com confirmar: true.');
           }
+          linhas.push(
+            p.existentes.length > 0 && !mesmoAssim
+              ? 'Para emitir outra mesmo assim, chame com confirmar: true e mesmoAssim: true.'
+              : 'Para emitir, chame de novo com confirmar: true.',
+          );
           return linhas.join('\n');
         }
-        const r = await servico.emitir(c, valor);
+        const r = await servico.emitir(c, { cliente, valor, mesmoAssim });
         if (r.status === 'emitida') {
           const destino = r.pdfPath ? `PDF: ${r.pdfPath}` : (r.aviso ?? 'PDF não gerado.');
           return `NFS-e emitida.\nChave: ${r.chaveAcesso}\n${destino}`;
@@ -76,18 +89,21 @@ export function criarServidor(
     {
       description:
         'Lista as NFS-e emitidas numa competência (pelo MCP e pelo portal) e soma a receita.',
-      inputSchema: { competencia: z.string().describe('MM/AAAA') },
+      inputSchema: {
+        competencia: z.string().describe('MM/AAAA'),
+        cliente: z.string().optional().describe('Apelido do cliente; sem ele, lista todas'),
+      },
     },
-    ({ competencia: texto }) =>
+    ({ competencia: texto, cliente }) =>
       responder(async () => {
         const c = competencia(texto);
-        const { notas, total } = await servico.listar(c);
+        const { notas, total } = await servico.listar(c, cliente);
         const cabecalho = `${notas.length} ${notas.length === 1 ? 'nota' : 'notas'} em ${formatarCompetencia(c)}, total ${reais(total)}.`;
         return [
           cabecalho,
           ...notas.map(
             (n) =>
-              `- ${reais(n.valor)} para ${n.tomadorCnpj}, chave ${n.chaveAcesso} (${n.origem}${n.pdfPath ? `, PDF ${n.pdfPath}` : ''})`,
+              `- ${reais(n.valor)} para ${servico.nomeDoTomador(n.tomadorCnpj)}, chave ${n.chaveAcesso} (${n.origem}${n.pdfPath ? `, PDF ${n.pdfPath}` : ''})`,
           ),
         ].join('\n');
       }),

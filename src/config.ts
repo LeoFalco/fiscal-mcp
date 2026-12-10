@@ -3,50 +3,80 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
+const cnpj = z.string().regex(/^\d{14}$/, 'CNPJ com 14 dígitos, sem pontuação');
+
+const servico = z.object({
+  cTribNac: z.string().min(1),
+  cNBS: z.string().min(1),
+  descricao: z.string().min(1),
+});
+
+const cliente = z.object({
+  cnpj,
+  nome: z.string().min(1),
+  valorPadrao: z.number().positive(),
+  servico: servico.optional(),
+});
+
 const esquema = z.object({
-  emitente: z
-    .object({
-      cnpj: z.string().default('11222333000181'),
-      codMunicipio: z.string().default('3550308'),
-    })
-    .prefault({}),
-  tomador: z
-    .object({
-      cnpj: z.string().default('99888777000100'),
-      nome: z.string().default('ACME LTDA'),
-    })
-    .prefault({}),
-  servico: z
-    .object({
-      cTribNac: z.string().default('010101'),
-      cNBS: z.string().default('115025000'),
-      descricao: z.string().default('PRESTAÇÃO DE SERVIÇOS'),
-    })
-    .prefault({}),
-  valorPadrao: z.number().positive().default(5000),
-  /** % aproximado dos tributos do Simples na nota (ME/EPP exige; é a alíquota efetiva do DAS). */
-  percentualTributosSN: z.number().min(0).max(100).default(6),
-  certificadoPfx: z.string().min(1),
+  certificado: z.string().min(1),
+  ambiente: z.enum(['producao', 'producao-restrita']),
   pastaSaida: z.string().min(1),
   pastaEstado: z.string().default(join(homedir(), '.local', 'share', 'fiscal-mcp')),
-  ambiente: z.enum(['producao', 'producao-restrita']),
+  emitente: z.object({
+    cnpj,
+    codMunicipio: z.string().regex(/^\d{7}$/, 'código IBGE com 7 dígitos'),
+  }),
+  /** % aproximado dos tributos do Simples na nota (ME/EPP exige; é a alíquota efetiva do DAS). */
+  percentualTributosSN: z.number().min(0).max(100),
+  servico,
+  clientes: z
+    .record(z.string().min(1), cliente)
+    .refine((c) => Object.keys(c).length > 0, 'informe pelo menos um cliente'),
+  nomePdf: z.string().min(1).default('NFS-e {numero} {cliente} {AAAA}-{MM}.pdf'),
 });
 
 export type Config = z.infer<typeof esquema>;
+export type Servico = z.infer<typeof servico>;
+export type ClienteResolvido = {
+  apelido: string;
+  cnpj: string;
+  nome: string;
+  valorPadrao: number;
+  servico: Servico;
+};
 
 export const CAMINHO_PADRAO = join(homedir(), '.config', 'fiscal-mcp', 'config.json');
 
-export function carregarConfig(caminho: string = CAMINHO_PADRAO): Config {
+export function carregarConfig(
+  caminho: string = process.env.FISCAL_MCP_CONFIG ?? CAMINHO_PADRAO,
+): Config {
   let bruto: unknown;
   try {
     bruto = JSON.parse(readFileSync(caminho, 'utf8'));
   } catch (e) {
     throw new Error(`Não consegui ler a configuração em ${caminho}: ${(e as Error).message}`);
   }
+  if (bruto && typeof bruto === 'object' && 'certificadoPfx' in bruto) {
+    throw new Error(
+      `A configuração em ${caminho} está no formato antigo. Troque certificadoPfx por certificado ` +
+        'e informe emitente, servico, percentualTributosSN e clientes (veja o exemplo no README).',
+    );
+  }
   const r = esquema.safeParse(bruto);
   if (!r.success) {
     const campos = r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Configuração inválida em ${caminho}: ${campos}`);
+  }
+  const porCnpj = new Map<string, string>();
+  for (const [apelido, c] of Object.entries(r.data.clientes)) {
+    const outro = porCnpj.get(c.cnpj);
+    if (outro) {
+      throw new Error(
+        `Os clientes ${outro} e ${apelido} têm o mesmo CNPJ (${c.cnpj}) em ${caminho}.`,
+      );
+    }
+    porCnpj.set(c.cnpj, apelido);
   }
   if (r.data.ambiente === 'producao') return r.data;
   // Nota de teste não pode bloquear a real da mesma competência nem sobrescrever o PDF dela.
@@ -54,5 +84,22 @@ export function carregarConfig(caminho: string = CAMINHO_PADRAO): Config {
     ...r.data,
     pastaEstado: join(r.data.pastaEstado, 'producao-restrita'),
     pastaSaida: join(r.data.pastaSaida, 'producao-restrita'),
+  };
+}
+
+export function resolverCliente(cfg: Config, apelido?: string): ClienteResolvido {
+  const apelidos = Object.keys(cfg.clientes);
+  const escolhido = apelido ?? (apelidos.length === 1 ? apelidos[0] : undefined);
+  const c = escolhido === undefined ? undefined : cfg.clientes[escolhido];
+  if (!c || escolhido === undefined) {
+    const motivo = apelido ? `Cliente "${apelido}" não está no config.` : 'Informe o cliente.';
+    throw new Error(`${motivo} Clientes: ${apelidos.join(', ')}.`);
+  }
+  return {
+    apelido: escolhido,
+    cnpj: c.cnpj,
+    nome: c.nome,
+    valorPadrao: c.valorPadrao,
+    servico: c.servico ?? cfg.servico,
   };
 }

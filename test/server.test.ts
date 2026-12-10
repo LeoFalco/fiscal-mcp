@@ -17,11 +17,11 @@ beforeEach(async () => {
   const pasta = mkdtempSync(join(tmpdir(), 'srv-'));
   const cfg: Config = {
     emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
-    tomador: { cnpj: '99888777000100', nome: 'ACME LTDA' },
     servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'PRESTAÇÃO DE SERVIÇOS' },
-    valorPadrao: 5000,
     percentualTributosSN: 6,
-    certificadoPfx: '/dev/null',
+    certificado: '/dev/null',
+    clientes: { acme: { cnpj: '99888777000100', nome: 'ACME LTDA', valorPadrao: 5000 } },
+    nomePdf: 'NFS-e {numero} {cliente} {AAAA}-{MM}.pdf',
     pastaSaida: join(pasta, 'saida'),
     pastaEstado: join(pasta, 'estado'),
     ambiente: 'producao-restrita',
@@ -65,7 +65,7 @@ test('com confirmar emite e devolve chave e PDF', async () => {
   const r = await texto('emitir_nfse', { confirmar: true });
   expect(r.erro).toBe(false);
   expect(r.texto).toContain(fake.emittedChaves[0] ?? 'sem chave');
-  expect(r.texto).toContain('NFS-e Dez.2026.pdf');
+  expect(r.texto).toMatch(/NFS-e \d+ acme 2026-12\.pdf/);
 });
 
 test('competência inválida vira erro de ferramenta', async () => {
@@ -98,6 +98,7 @@ test('nota emitida sem PDF mostra o aviso', async () => {
       pdfPath: null,
       aviso: 'A nota foi autorizada, mas não consegui gravar o XML ou o PDF: EACCES',
     }),
+    nomeDoTomador: (cnpj: string | null) => cnpj ?? '',
   };
   const [a, b] = InMemoryTransport.createLinkedPair();
   await criarServidor(servico, () => new Date('2026-12-10T15:00:00-03:00')).connect(a);
@@ -108,4 +109,16 @@ test('nota emitida sem PDF mostra o aviso', async () => {
   expect(t).toContain('CHAVE1');
   expect(t).toContain('não consegui gravar');
   expect(bloqueio).toBeTruthy();
+});
+
+test('erro de cliente lista os apelidos', async () => {
+  const r = await texto('emitir_nfse', { cliente: 'zeta' });
+  expect(r.erro).toBe(true);
+  expect(r.texto).toContain('Clientes: acme.');
+});
+
+test('listar mostra o apelido do cliente', async () => {
+  await texto('emitir_nfse', { confirmar: true });
+  const r = await texto('listar_nfse_do_mes', { competencia: '12/2026' });
+  expect(r.texto).toContain('acme (99888777000100)');
 });

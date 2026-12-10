@@ -18,7 +18,10 @@ describe('parseCompetencia', () => {
   });
 });
 
-test('nomeDoPdf', () => {
-  expect(nomeDoPdf({ mes: 12, ano: 2026 })).toBe('NFS-e Dez.2026.pdf');
-  expect(nomeDoPdf({ mes: 3, ano: 2027 })).toBe('NFS-e Mar.2027.pdf');
+test('nomeDoPdf preenche o modelo', () => {
+  const dados = { numero: '15', cliente: 'acme', competencia: { mes: 3, ano: 2027 } };
+  expect(nomeDoPdf('NFS-e {numero} {cliente} {AAAA}-{MM}.pdf', dados)).toBe(
+    'NFS-e 15 acme 2027-03.pdf',
+  );
+  expect(nomeDoPdf('NF x {cliente} {Mmm}.{AAAA}.pdf', dados)).toBe('NF x acme Mar.2027.pdf');
 });

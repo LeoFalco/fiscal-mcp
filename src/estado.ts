@@ -6,7 +6,8 @@ import { type Competencia, mesmaCompetencia } from './competencia.js';
 export type NotaRegistrada = {
   chaveAcesso: string;
   competencia: Competencia;
-  tomadorCnpj: string;
+  /** null quando a nota veio ilegível do ADN: vale como existente para todos os clientes. */
+  tomadorCnpj: string | null;
   valor: number;
   xmlPath: string;
   pdfPath: string | null;

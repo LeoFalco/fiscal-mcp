@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import {
   isPendingEmission,
   type NFSe,
@@ -21,10 +22,10 @@ import {
   mesmaCompetencia,
   nomeDoPdf,
 } from '../competencia.js';
-import type { Config } from '../config.js';
+import { type ClienteResolvido, type Config, resolverCliente } from '../config.js';
 import type { NotaRegistrada, Registro } from '../estado.js';
 import { comTrava } from '../trava.js';
-import { cnpjDaChave, competenciaDaChave, dadosDaDps } from './chave.js';
+import { cnpjDaChave, competenciaDaChave, dadosDaDps, numeroDaChave } from './chave.js';
 import { explicarRejeicao } from './mensagens.js';
 
 export type ClienteNfse = Pick<
@@ -34,11 +35,14 @@ export type ClienteNfse = Pick<
 
 export type Previa = {
   competencia: Competencia;
+  cliente: string;
   tomador: { cnpj: string; nome: string };
   valor: number;
   servico: string;
-  jaEmitida: NotaRegistrada | null;
+  existentes: NotaRegistrada[];
 };
+
+export type OpcoesEmissao = { cliente?: string; valor?: number; mesmoAssim?: boolean };
 
 export type Emitida =
   | { status: 'emitida'; chaveAcesso: string; pdfPath: string | null; aviso?: string }
@@ -113,7 +117,7 @@ export function criarServicoNfse(deps: {
           nota = {
             chaveAcesso: doc.chaveAcesso,
             competencia: competenciaDaChave(doc.chaveAcesso),
-            tomadorCnpj: config.tomador.cnpj,
+            tomadorCnpj: null,
             valor: 0,
             xmlPath,
             pdfPath: null,
@@ -135,15 +139,33 @@ export function criarServicoNfse(deps: {
     await writeFile(caminho, conteudo);
   }
 
-  async function listar(c: Competencia) {
+  async function listar(c: Competencia, apelido?: string) {
     await sincronizarAdn();
-    const notas = await registro.listar(c);
+    const cnpj = apelido === undefined ? undefined : resolverCliente(config, apelido).cnpj;
+    const notas = (await registro.listar(c)).filter(
+      (n) => cnpj === undefined || n.tomadorCnpj === cnpj || n.tomadorCnpj === null,
+    );
     return { notas, total: notas.reduce((s, n) => s + n.valor, 0) };
   }
 
-  async function notaDoTomador(c: Competencia): Promise<NotaRegistrada | null> {
+  /** Nota ilegível não diz o tomador: conta para todos, do lado seguro. */
+  async function existentes(c: Competencia, cnpj: string): Promise<NotaRegistrada[]> {
     const { notas } = await listar(c);
-    return notas.find((n) => n.tomadorCnpj === config.tomador.cnpj) ?? null;
+    return notas.filter((n) => n.tomadorCnpj === cnpj || n.tomadorCnpj === null);
+  }
+
+  function apelidoDoCnpj(cnpj: string | null): string {
+    const achado = Object.entries(config.clientes).find(([, cl]) => cl.cnpj === cnpj);
+    return achado?.[0] ?? cnpj ?? 'cliente';
+  }
+
+  function caminhoLivre(nome: string): string {
+    const ext = extname(nome);
+    const base = nome.slice(0, nome.length - ext.length);
+    for (let i = 1; ; i++) {
+      const p = join(config.pastaSaida, i === 1 ? nome : `${base} (${i})${ext}`);
+      if (!existsSync(p)) return p;
+    }
   }
 
   /**
@@ -165,6 +187,7 @@ export function criarServicoNfse(deps: {
   async function registrarAutorizada(
     c: Competencia,
     valor: number,
+    tomadorCnpj: string,
     emissao: { chaveAcesso: string; xmlNfse: string; nfse: NFSe },
   ): Promise<{ chaveAcesso: string; pdfPath: string | null; aviso?: string }> {
     const { chaveAcesso, xmlNfse, nfse } = emissao;
@@ -172,7 +195,7 @@ export function criarServicoNfse(deps: {
     await registro.adicionar({
       chaveAcesso,
       competencia: c,
-      tomadorCnpj: config.tomador.cnpj,
+      tomadorCnpj,
       valor,
       xmlPath,
       pdfPath: null,
@@ -181,7 +204,12 @@ export function criarServicoNfse(deps: {
     });
     try {
       await gravar(xmlPath, xmlNfse);
-      const pdfPath = join(config.pastaSaida, nomeDoPdf(c));
+      const nome = nomeDoPdf(config.nomePdf, {
+        numero: numeroDaChave(chaveAcesso),
+        cliente: apelidoDoCnpj(tomadorCnpj),
+        competencia: c,
+      });
+      const pdfPath = caminhoLivre(nome);
       await gravar(pdfPath, await cliente.gerarDanfse(nfse));
       await registro.definirPdf(chaveAcesso, pdfPath);
       return { chaveAcesso, pdfPath };
@@ -197,13 +225,14 @@ export function criarServicoNfse(deps: {
   async function registrarIlegivel(
     c: Competencia,
     valor: number,
+    tomadorCnpj: string | null,
     e: UnreadableAuthorizedNfseError,
   ) {
     const xmlPath = join(config.pastaEstado, 'xml', `${e.chaveAcesso}.xml`);
     await registro.adicionar({
       chaveAcesso: e.chaveAcesso,
       competencia: c,
-      tomadorCnpj: config.tomador.cnpj,
+      tomadorCnpj,
       valor,
       xmlPath,
       pdfPath: null,
@@ -221,33 +250,48 @@ export function criarServicoNfse(deps: {
       if (item.status === 'success_emission') {
         const nfse = item.emission.nfse as NFSe;
         const dados = dadosDaNota(nfse);
-        await registrarAutorizada(dados.competencia, dados.valor, { ...item.emission, nfse });
+        await registrarAutorizada(dados.competencia, dados.valor, dados.tomadorCnpj, {
+          ...item.emission,
+          nfse,
+        });
       } else if (item.status === 'success_emission_unreadable') {
         const dps = antes.get(item.id);
         await registrarIlegivel(
           dps?.competencia ?? competenciaDaChave(item.error.chaveAcesso),
           dps?.valor ?? 0,
+          dps?.tomadorCnpj ?? null,
           item.error,
         );
       }
     }
   }
 
-  async function previa(c: Competencia, valor = config.valorPadrao): Promise<Previa> {
+  async function previa(c: Competencia, apelido?: string, valor?: number): Promise<Previa> {
+    const cli = resolverCliente(config, apelido);
     return {
       competencia: c,
-      tomador: { ...config.tomador },
-      valor,
-      servico: `${config.servico.cTribNac} / NBS ${config.servico.cNBS}: ${config.servico.descricao}`,
-      jaEmitida: await notaDoTomador(c),
+      cliente: cli.apelido,
+      tomador: { cnpj: cli.cnpj, nome: cli.nome },
+      valor: valor ?? cli.valorPadrao,
+      servico: `${cli.servico.cTribNac} / NBS ${cli.servico.cNBS}: ${cli.servico.descricao}`,
+      existentes: await existentes(c, cli.cnpj),
     };
   }
 
-  async function emitir(c: Competencia, valor = config.valorPadrao): Promise<Emitida> {
-    return comTrava(join(config.pastaEstado, 'emitir.lock'), () => emitirSemTrava(c, valor));
+  async function emitir(c: Competencia, opcoes: OpcoesEmissao = {}): Promise<Emitida> {
+    const cli = resolverCliente(config, opcoes.cliente);
+    const valor = opcoes.valor ?? cli.valorPadrao;
+    return comTrava(join(config.pastaEstado, 'emitir.lock'), () =>
+      emitirSemTrava(c, cli, valor, opcoes.mesmoAssim === true),
+    );
   }
 
-  async function emitirSemTrava(c: Competencia, valor: number): Promise<Emitida> {
+  async function emitirSemTrava(
+    c: Competencia,
+    cli: ClienteResolvido,
+    valor: number,
+    mesmoAssim: boolean,
+  ): Promise<Emitida> {
     const rotulo = formatarCompetencia(c);
     await reprocessarPendentes();
     if ((await retryStore.list()).some(isPendingEmission)) {
@@ -256,8 +300,11 @@ export function criarServicoNfse(deps: {
           'Tente de novo em alguns minutos: o MCP reenvia a mesma DPS antes de qualquer nova.',
       );
     }
-    if (await notaDoTomador(c)) {
-      throw new Error(`Já existe NFS-e da competência ${rotulo} para ${config.tomador.cnpj}.`);
+    if (!mesmoAssim && (await existentes(c, cli.cnpj)).length > 0) {
+      throw new Error(
+        `Já existe NFS-e da competência ${rotulo} para ${cli.cnpj} (${cli.apelido}). ` +
+          'Se a segunda nota é intencional, chame de novo com mesmoAssim: true.',
+      );
     }
 
     let resultado: Awaited<ReturnType<ClienteNfse['emitir']>>;
@@ -277,13 +324,13 @@ export function criarServicoNfse(deps: {
         // shortcut: no 1º minuto do dia o dhEmi cai na véspera do dCompet; emitir de madrugada é improvável.
         dhEmi: new Date(agora().getTime() - 60_000),
         dCompet: dCompet(c),
-        servico: { ...config.servico },
+        servico: { ...cli.servico },
         valores: { vServ: valor, pTotTribSN: config.percentualTributosSN },
-        tomador: { documento: { CNPJ: config.tomador.cnpj }, nome: config.tomador.nome },
+        tomador: { documento: { CNPJ: cli.cnpj }, nome: cli.nome },
       });
     } catch (e) {
       if (e instanceof UnreadableAuthorizedNfseError) {
-        await registrarIlegivel(c, valor, e);
+        await registrarIlegivel(c, valor, cli.cnpj, e);
         return {
           status: 'autorizada-ilegivel',
           chaveAcesso: e.chaveAcesso,
@@ -303,8 +350,18 @@ export function criarServicoNfse(deps: {
       };
     }
 
-    return { status: 'emitida', ...(await registrarAutorizada(c, valor, resultado.nfse)) };
+    return {
+      status: 'emitida',
+      ...(await registrarAutorizada(c, valor, cli.cnpj, resultado.nfse)),
+    };
   }
 
-  return { previa, emitir, listar };
+  /** Apelido do cliente com o CNPJ, ou só o CNPJ quando não é cliente do config. */
+  function nomeDoTomador(cnpj: string | null): string {
+    if (cnpj === null) return 'tomador desconhecido (nota ilegível)';
+    const apelido = apelidoDoCnpj(cnpj);
+    return apelido === cnpj ? cnpj : `${apelido} (${cnpj})`;
+  }
+
+  return { previa, emitir, listar, nomeDoTomador };
 }

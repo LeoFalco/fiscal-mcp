@@ -28,6 +28,17 @@ export function mesmaCompetencia(a: Competencia, b: Competencia): boolean {
   return a.mes === b.mes && a.ano === b.ano;
 }
 
-export function nomeDoPdf(c: Competencia): string {
-  return `NFS-e ${MESES[c.mes - 1]}.${c.ano}.pdf`;
+export function nomeDoPdf(
+  modelo: string,
+  dados: { numero: string; cliente: string; competencia: Competencia },
+): string {
+  const { mes, ano } = dados.competencia;
+  const valores: Record<string, string> = {
+    numero: dados.numero,
+    cliente: dados.cliente,
+    AAAA: String(ano),
+    MM: String(mes).padStart(2, '0'),
+    Mmm: MESES[mes - 1] ?? '',
+  };
+  return modelo.replace(/\{(numero|cliente|AAAA|MM|Mmm)\}/g, (_, k: string) => valores[k] ?? '');
 }

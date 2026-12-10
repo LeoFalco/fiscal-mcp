@@ -19,11 +19,11 @@ const agora = () => new Date('2026-12-10T15:00:00-03:00');
 function config(pasta: string): Config {
   return {
     emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
-    tomador: { cnpj: '99888777000100', nome: 'ACME LTDA' },
     servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'PRESTAÇÃO DE SERVIÇOS' },
-    valorPadrao: 5000,
     percentualTributosSN: 6,
-    certificadoPfx: '/dev/null',
+    certificado: '/dev/null',
+    clientes: { acme: { cnpj: '99888777000100', nome: 'ACME LTDA', valorPadrao: 5000 } },
+    nomePdf: 'NFS-e {numero} {cliente} {AAAA}-{MM}.pdf',
     pastaSaida: join(pasta, 'saida'),
     pastaEstado: join(pasta, 'estado'),
     ambiente: 'producao-restrita',
@@ -80,7 +80,8 @@ beforeEach(() => {
 
 test('prévia não emite', async () => {
   const p = await montar().previa(dez);
-  expect(p.jaEmitida).toBeNull();
+  expect(p.existentes).toEqual([]);
+  expect(p.cliente).toBe('acme');
   expect(p.valor).toBe(5000);
   expect(p.tomador.cnpj).toBe('99888777000100');
   expect(fake.emittedChaves).toHaveLength(0);
@@ -90,7 +91,9 @@ test('emite, grava PDF e registra', async () => {
   const r = await montar().emitir(dez);
   expect(r.status).toBe('emitida');
   if (r.status !== 'emitida') return;
-  expect(r.pdfPath).toBe(join(cfg.pastaSaida, 'NFS-e Dez.2026.pdf'));
+  expect(r.pdfPath).toBe(
+    join(cfg.pastaSaida, `NFS-e ${Number(r.chaveAcesso.slice(23, 36))} acme 2026-12.pdf`),
+  );
   expect(existsSync(r.pdfPath ?? '')).toBe(true);
   const notas = await criarRegistro(cfg.pastaEstado).listar(dez);
   expect(notas.map((n) => [n.chaveAcesso, n.origem])).toEqual([[r.chaveAcesso, 'mcp']]);
@@ -170,10 +173,10 @@ function fakeComoCliente(): ClienteNfse {
 }
 
 test('nota do ADN de outro mês ou de outro emitente não conta', async () => {
-  const outroEmitente = notaDoPortal(chave(2, '11222333000181'), 500);
+  const outroEmitente = notaDoPortal(chave(2, '11444777000161'), 500);
   outroEmitente.xml = outroEmitente.xml.replace(
     '<emit><CNPJ>11222333000181',
-    '<emit><CNPJ>11222333000181',
+    '<emit><CNPJ>11444777000161',
   );
   semearAdn([
     notaDoPortal(chave(1, undefined, '2611'), 5000, '2026-11-30'),
@@ -223,7 +226,7 @@ test('reenvio autorizado da pendente é registrado e impede nova emissão', asyn
   expect(emitiu).toBe(0);
   const notas = await criarRegistro(cfg.pastaEstado).listar(dez);
   expect(notas).toHaveLength(1);
-  expect(existsSync(join(cfg.pastaSaida, 'NFS-e Dez.2026.pdf'))).toBe(true);
+  expect(notas[0]?.pdfPath && existsSync(notas[0].pdfPath)).toBe(true);
 });
 
 /** O fake guarda o NfseEmitResult completo só no estado interno. */
@@ -247,7 +250,6 @@ test('dCompet é o dia de hoje no fuso local, e o último dia nos meses passados
   if (r.status !== 'emitida') throw new Error('não emitiu');
   const d = emissaoDoFake(fake, r.chaveAcesso).nfse.infNFSe.DPS.infDPS.dCompet;
   expect([d.getFullYear(), d.getMonth() + 1, d.getDate()]).toEqual([2026, 12, 10]);
-  cfg = { ...cfg, tomador: { ...cfg.tomador, cnpj: '11222333000181' } };
   const r2 = await montar().emitir({ mes: 11, ano: 2026 });
   if (r2.status !== 'emitida') throw new Error('não emitiu');
   const d2 = emissaoDoFake(fake, r2.chaveAcesso).nfse.infNFSe.DPS.infDPS.dCompet;
@@ -359,4 +361,60 @@ test('dhEmi sai 1 minuto antes de agora, para a SEFIN com relógio atrasado não
   if (r.status !== 'emitida') throw new Error('não emitiu');
   const dhEmi = emissaoDoFake(fake, r.chaveAcesso).nfse.infNFSe.DPS.infDPS.dhEmi;
   expect(dhEmi.getTime()).toBe(agora().getTime() - 60_000);
+});
+
+// Vários clientes.
+
+const beta = { cnpj: '11444777000161', nome: 'BETA LTDA', valorPadrao: 800 };
+
+test('nota de um cliente não bloqueia outro no mesmo mês', async () => {
+  cfg = { ...cfg, clientes: { ...cfg.clientes, beta } };
+  const s = montar();
+  expect((await s.emitir(dez, { cliente: 'acme' })).status).toBe('emitida');
+  const r = await s.emitir(dez, { cliente: 'beta' });
+  expect(r.status).toBe('emitida');
+  const tomadores = (await criarRegistro(cfg.pastaEstado).listar(dez)).map((n) => n.tomadorCnpj);
+  expect(tomadores.sort()).toEqual(['11444777000161', '99888777000100']);
+});
+
+test('com vários clientes, emitir sem cliente lista os apelidos', async () => {
+  cfg = { ...cfg, clientes: { ...cfg.clientes, beta } };
+  await expect(montar().emitir(dez)).rejects.toThrow('acme, beta');
+});
+
+test('segunda nota do mesmo cliente no mês só com mesmoAssim', async () => {
+  const s = montar();
+  await s.emitir(dez);
+  await expect(s.emitir(dez)).rejects.toThrow('mesmoAssim');
+  expect((await s.previa(dez)).existentes).toHaveLength(1);
+  expect((await s.emitir(dez, { mesmoAssim: true })).status).toBe('emitida');
+  expect(fake.emittedChaves).toHaveLength(2);
+});
+
+test('nota ilegível do ADN bloqueia todos os clientes do mês', async () => {
+  cfg = { ...cfg, clientes: { ...cfg.clientes, beta } };
+  semearAdn([{ chave: chave(7), xml: '<nao-e-nfse/>' }]);
+  const s = montar();
+  await expect(s.emitir(dez, { cliente: 'acme' })).rejects.toThrow('Já existe NFS-e');
+  await expect(s.emitir(dez, { cliente: 'beta' })).rejects.toThrow('Já existe NFS-e');
+  expect((await s.emitir(dez, { cliente: 'beta', mesmoAssim: true })).status).toBe('emitida');
+});
+
+test('PDF com nome repetido ganha sufixo em vez de sobrescrever', async () => {
+  cfg = { ...cfg, nomePdf: 'nota {cliente} {MM}.pdf' };
+  const s = montar();
+  const a = await s.emitir(dez);
+  const b = await s.emitir(dez, { mesmoAssim: true });
+  if (a.status !== 'emitida' || b.status !== 'emitida') throw new Error('não emitiu');
+  expect(a.pdfPath).toBe(join(cfg.pastaSaida, 'nota acme 12.pdf'));
+  expect(b.pdfPath).toBe(join(cfg.pastaSaida, 'nota acme 12 (2).pdf'));
+});
+
+test('listar filtra por cliente', async () => {
+  cfg = { ...cfg, clientes: { ...cfg.clientes, beta } };
+  const s = montar();
+  await s.emitir(dez, { cliente: 'acme' });
+  await s.emitir(dez, { cliente: 'beta' });
+  expect((await s.listar(dez)).total).toBe(5800);
+  expect((await s.listar(dez, 'beta')).notas.map((n) => n.valor)).toEqual([800]);
 });

@@ -20,25 +20,35 @@ export const lerSegredoDoKeychain: LeitorDeSegredo = async (servico, conta) => {
   return stdout.replace(/\n$/, '');
 };
 
+export const VARIAVEL_SENHA = 'FISCAL_MCP_CERT_PASSWORD';
+
 export async function carregarCertificado(
-  cfg: Pick<Config, 'certificadoPfx'>,
+  cfg: Pick<Config, 'certificado'>,
   ler: LeitorDeSegredo,
+  ambiente: NodeJS.ProcessEnv = process.env,
+  plataforma: NodeJS.Platform = process.platform,
 ): Promise<{ pfx: Buffer; password: string }> {
   let pfx: Buffer;
   try {
-    pfx = await readFile(cfg.certificadoPfx);
+    pfx = await readFile(cfg.certificado);
   } catch {
-    throw new Error(`Certificado não encontrado em ${cfg.certificadoPfx}.`);
+    throw new Error(`Certificado não encontrado em ${cfg.certificado}.`);
   }
-  let password: string;
+  const daVariavel = ambiente[VARIAVEL_SENHA];
+  if (daVariavel) return { pfx, password: daVariavel };
+  if (plataforma !== 'darwin') {
+    throw new Error(
+      `Senha do certificado não encontrada. Defina a variável ${VARIAVEL_SENHA} no ambiente do MCP.`,
+    );
+  }
   try {
-    password = await ler(SERVICO_KEYCHAIN, CONTA_SENHA_CERT);
+    return { pfx, password: await ler(SERVICO_KEYCHAIN, CONTA_SENHA_CERT) };
   } catch {
     // A mensagem original do security não é repassada: pode ecoar o que foi pedido.
     throw new Error(
-      `Senha do certificado não encontrada no Keychain (serviço ${SERVICO_KEYCHAIN}, conta ${CONTA_SENHA_CERT}). ` +
-        `Guarde com: security add-generic-password -s ${SERVICO_KEYCHAIN} -a ${CONTA_SENHA_CERT} -w`,
+      `Senha do certificado não encontrada no Keychain (serviço ${SERVICO_KEYCHAIN}, conta ${CONTA_SENHA_CERT}) ` +
+        `nem na variável ${VARIAVEL_SENHA}. Guarde no Keychain com: ` +
+        `security add-generic-password -s ${SERVICO_KEYCHAIN} -a ${CONTA_SENHA_CERT} -w`,
     );
   }
-  return { pfx, password };
 }
