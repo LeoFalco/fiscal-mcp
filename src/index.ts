@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './fuso.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Ambiente, NfseClient } from 'open-nfse';
 import { carregarConfig } from './config.js';

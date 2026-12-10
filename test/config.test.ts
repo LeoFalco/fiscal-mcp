@@ -91,3 +91,8 @@ test('produção restrita guarda estado e PDFs à parte da produção', () => {
   expect(real.pastaEstado).toBe('/tmp/estado');
   expect(real.pastaSaida).toBe('/tmp/notas');
 });
+
+test('apelido só com letras, números, hífen e sublinhado', () => {
+  const ruim = { ...minimo, clientes: { 'a/b': minimo.clientes.acme } };
+  expect(() => carregarConfig(arquivo(ruim))).toThrow(/apelido/);
+});

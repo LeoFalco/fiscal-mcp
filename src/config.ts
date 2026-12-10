@@ -70,6 +70,12 @@ export function carregarConfig(
   }
   const porCnpj = new Map<string, string>();
   for (const [apelido, c] of Object.entries(r.data.clientes)) {
+    if (!/^[\w-]+$/.test(apelido)) {
+      // O apelido entra no nome do PDF: barra criaria subpasta e : ? | falham no Windows.
+      throw new Error(
+        `O apelido "${apelido}" em ${caminho} só pode ter letras, números, hífen e sublinhado.`,
+      );
+    }
     const outro = porCnpj.get(c.cnpj);
     if (outro) {
       throw new Error(

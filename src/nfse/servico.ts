@@ -74,7 +74,7 @@ export function criarServicoNfse(deps: {
     const toma = inf.toma?.identificador;
     const prest = nfse.infNFSe.emit.identificador;
     return {
-      // parseNfseXml devolve meia-noite de Brasília; os acessores locais assumem o Mac no fuso BR.
+      // parseNfseXml devolve meia-noite de Brasília; o index fixa esse fuso (src/fuso.ts).
       competencia: competenciaDeData(d),
       tomadorCnpj: toma && 'CNPJ' in toma ? toma.CNPJ : '',
       valor: inf.valores.vServPrest.vServ,
