@@ -1,0 +1,33 @@
+export type Competencia = { mes: number; ano: number };
+
+const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+export function competenciaDeData(d: Date): Competencia {
+  return { mes: d.getMonth() + 1, ano: d.getFullYear() };
+}
+
+export function parseCompetencia(texto: string, hoje: Date): Competencia {
+  const m = /^(\d{2})\/(\d{4})$/.exec(texto.trim());
+  const mes = Number(m?.[1]);
+  const ano = Number(m?.[2]);
+  if (!m || mes < 1 || mes > 12) {
+    throw new Error(`Competência inválida: "${texto}". Use MM/AAAA, por exemplo 12/2026.`);
+  }
+  const atual = competenciaDeData(hoje);
+  if (ano * 12 + mes > atual.ano * 12 + atual.mes) {
+    throw new Error(`Competência futura: ${texto}. Só dá para emitir até o mês atual.`);
+  }
+  return { mes, ano };
+}
+
+export function formatarCompetencia(c: Competencia): string {
+  return `${String(c.mes).padStart(2, '0')}/${c.ano}`;
+}
+
+export function mesmaCompetencia(a: Competencia, b: Competencia): boolean {
+  return a.mes === b.mes && a.ano === b.ano;
+}
+
+export function nomeDoPdf(c: Competencia): string {
+  return `NFS-e ${MESES[c.mes - 1]}.${c.ano}.pdf`;
+}

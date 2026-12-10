@@ -1,0 +1,43 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import type { Config } from '../src/config.js';
+import { carregarCertificado } from '../src/segredos.js';
+
+function config(certificadoPfx: string): Config {
+  return { certificadoPfx } as Config;
+}
+
+test('senha ausente no Keychain dá erro claro sem segredo', async () => {
+  const pasta = mkdtempSync(join(tmpdir(), 'pfx-'));
+  const pfx = join(pasta, 'cert.pfx');
+  writeFileSync(pfx, 'binario');
+  const falha = carregarCertificado(config(pfx), async () => {
+    throw new Error('security: SecKeychainSearchCopyNext: item não encontrado segredo123');
+  });
+  await expect(falha).rejects.toThrow(
+    'Senha do certificado não encontrada no Keychain (serviço fiscal-mcp, conta cert-password)',
+  );
+  await expect(falha).rejects.not.toThrow('segredo123');
+});
+
+test('pfx inexistente cita o caminho', async () => {
+  await expect(carregarCertificado(config('/nao/existe.pfx'), async () => 'x')).rejects.toThrow(
+    '/nao/existe.pfx',
+  );
+});
+
+test('lê pfx e senha', async () => {
+  const pasta = mkdtempSync(join(tmpdir(), 'pfx-'));
+  const pfx = join(pasta, 'cert.pfx');
+  writeFileSync(pfx, 'binario');
+  const lidos: string[] = [];
+  const cert = await carregarCertificado(config(pfx), async (s, c) => {
+    lidos.push(`${s}/${c}`);
+    return 'senha';
+  });
+  expect(cert.password).toBe('senha');
+  expect(cert.pfx.toString()).toBe('binario');
+  expect(lidos).toEqual(['fiscal-mcp/cert-password']);
+});
