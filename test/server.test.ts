@@ -153,6 +153,11 @@ test('emitir pergunta ao usuário com o resumo e o ambiente antes de transmitir'
   const r = await texto('emitir_nfse', { confirmar: true });
   expect(r.erro).toBe(false);
   expect(perguntas).toHaveLength(1);
+  // O Claude Code mostra só as primeiras linhas: valor, cliente e ambiente precisam estar nelas.
+  const [primeira, segunda, terceira] = perguntas[0]?.split('\n') ?? [];
+  expect(primeira).toBe('Emitir NFS-e de R$ 5.000,00 para acme em 12/2026?');
+  expect(segunda).toBe('Ambiente: Produção restrita (teste, sem validade)');
+  expect(terceira).toBe('Tomador: ACME LTDA (99888777000100)');
   for (const trecho of [
     'Produção restrita',
     '12/2026',
