@@ -98,17 +98,26 @@ Troque `ambiente` para `producao` só depois de uma emissão de teste bem-sucedi
 Claude Code:
 
 ```bash
-claude mcp add -s user fiscal-mcp -- npx -y fiscal-mcp
+claude mcp add -s user fiscal-mcp -- npx -y github:LeoFalco/fiscal-mcp
 ```
 
 Para passar a senha por variável:
 
 ```bash
-claude mcp add -s user fiscal-mcp -e FISCAL_MCP_CERT_PASSWORD=... -- npx -y fiscal-mcp
+claude mcp add -s user fiscal-mcp -e FISCAL_MCP_CERT_PASSWORD=... -- npx -y github:LeoFalco/fiscal-mcp
 ```
 
-Claude Desktop e outros clientes: registre o comando `npx -y fiscal-mcp`, com a variável no
-bloco `env` se for usá-la.
+Claude Desktop e outros clientes: registre o comando `npx -y github:LeoFalco/fiscal-mcp`, com a
+variável no bloco `env` se for usá-la. O pacote não está no npm: o `npx` baixa do GitHub e
+compila na primeira execução. Para fixar uma versão, use `github:LeoFalco/fiscal-mcp#<tag>`.
+
+Se preferir rodar de um clone:
+
+```bash
+git clone https://github.com/LeoFalco/fiscal-mcp.git && cd fiscal-mcp
+npm ci
+claude mcp add -s user fiscal-mcp -- node "$PWD/dist/index.js"
+```
 
 ## Como funciona a trava contra nota em dobro
 
