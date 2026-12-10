@@ -24,6 +24,8 @@ const esquema = z.object({
     })
     .prefault({}),
   valorPadrao: z.number().positive().default(5000),
+  /** % aproximado dos tributos do Simples na nota (ME/EPP exige; é a alíquota efetiva do DAS). */
+  percentualTributosSN: z.number().min(0).max(100).default(6),
   certificadoPfx: z.string().min(1),
   pastaSaida: z.string().min(1),
   pastaEstado: z.string().default(join(homedir(), '.local', 'share', 'fiscal-mcp')),

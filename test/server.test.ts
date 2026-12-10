@@ -20,6 +20,7 @@ beforeEach(async () => {
     tomador: { cnpj: '99888777000100', nome: 'ACME LTDA' },
     servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'PRESTAÇÃO DE SERVIÇOS' },
     valorPadrao: 5000,
+    percentualTributosSN: 6,
     certificadoPfx: '/dev/null',
     pastaSaida: join(pasta, 'saida'),
     pastaEstado: join(pasta, 'estado'),

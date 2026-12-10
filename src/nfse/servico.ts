@@ -224,7 +224,7 @@ export function criarServicoNfse(deps: {
         serie: SERIE,
         dCompet: dCompet(c),
         servico: { ...config.servico },
-        valores: { vServ: valor, vTotTrib: { vTotTribFed: 0, vTotTribEst: 0, vTotTribMun: 0 } },
+        valores: { vServ: valor, pTotTribSN: config.percentualTributosSN },
         tomador: { documento: { CNPJ: config.tomador.cnpj }, nome: config.tomador.nome },
       });
     } catch (e) {

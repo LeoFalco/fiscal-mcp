@@ -25,6 +25,7 @@ test('completa os padrões das restrições globais', () => {
   expect(cfg.emitente.cnpj).toBe('11222333000181');
   expect(cfg.emitente.codMunicipio).toBe('3550308');
   expect(cfg.valorPadrao).toBe(5000);
+  expect(cfg.percentualTributosSN).toBe(6);
   expect(cfg.ambiente).toBe('producao-restrita');
 });
 

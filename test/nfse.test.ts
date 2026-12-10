@@ -17,6 +17,7 @@ function config(pasta: string): Config {
     tomador: { cnpj: '99888777000100', nome: 'ACME LTDA' },
     servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'PRESTAÇÃO DE SERVIÇOS' },
     valorPadrao: 5000,
+    percentualTributosSN: 6,
     certificadoPfx: '/dev/null',
     pastaSaida: join(pasta, 'saida'),
     pastaEstado: join(pasta, 'estado'),
@@ -221,3 +222,10 @@ function emissaoDoFake(f: NfseClientFake<'nt004'>, chave: string): NfseEmitResul
   if (!r) throw new Error('fixture');
   return r;
 }
+
+test('ME/EPP informa o percentual aproximado do Simples (pTotTribSN)', async () => {
+  const r = await montar().emitir(dez);
+  if (r.status !== 'emitida') throw new Error('não emitiu');
+  const trib = emissaoDoFake(fake, r.chaveAcesso).nfse.infNFSe.DPS.infDPS.valores.trib;
+  expect(trib?.totTrib).toEqual({ pTotTribSN: 6 });
+});
