@@ -10,7 +10,7 @@
 
 - [ ] `npm run check` passa (lint, typecheck, testes, build)
 - [ ] Teste novo que falhava antes da correção
-- [ ] Emissão ou consulta real na produção restrita, se a mudança toca a SEFIN ou o ADN
+- [ ] Emissão ou consulta real na produção restrita, se a mudança toca a SEFIN ou o ADN (`npm run teste:restrita`)
 
 ## Risco para a emissão em produção
 
