@@ -31,7 +31,7 @@ function config(pasta: string): Config {
 }
 
 let pasta: string;
-let fake: NfseClientFake<'nt004'>;
+let fake: NfseClientFake<'nt009'>;
 let cfg: Config;
 
 function montar(cliente: ClienteNfse = fake) {
@@ -74,7 +74,7 @@ function semearAdn(docs: { chave: string; xml: string }[]) {
 
 beforeEach(() => {
   pasta = mkdtempSync(join(tmpdir(), 'nfse-'));
-  fake = new NfseClientFake({ layout: 'nt004' });
+  fake = new NfseClientFake({ layout: 'nt009' });
   cfg = config(pasta);
 });
 
@@ -190,7 +190,7 @@ test('reenvio autorizado da pendente é registrado e impede nova emissão', asyn
   expect((await s1.emitir(dez)).status).toBe('pendente');
   const pendente = (await criarRetryStoreEmArquivo(cfg.pastaEstado).list())[0];
   // Emissão real num fake à parte, para ter um NfseEmitResult legítimo.
-  const outro = new NfseClientFake({ layout: 'nt004' });
+  const outro = new NfseClientFake({ layout: 'nt009' });
   const ok = await criarServicoNfse({
     cliente: outro,
     config: { ...cfg, pastaSaida: join(pasta, 'o'), pastaEstado: join(pasta, 'o') },
@@ -227,7 +227,7 @@ test('reenvio autorizado da pendente é registrado e impede nova emissão', asyn
 });
 
 /** O fake guarda o NfseEmitResult completo só no estado interno. */
-function emissaoDoFake(f: NfseClientFake<'nt004'>, chave: string): NfseEmitResult {
+function emissaoDoFake(f: NfseClientFake<'nt009'>, chave: string): NfseEmitResult {
   const estado = (f as unknown as { state: { emitted: Map<string, NfseEmitResult> } }).state;
   const r = estado.emitted.get(chave);
   if (!r) throw new Error('fixture');
@@ -299,7 +299,7 @@ test('I2: trava de processo morto é retomada', async () => {
 });
 
 test('I2b: reenvio autorizado é registrado mesmo sem o pendentes.json', async () => {
-  const outro = new NfseClientFake({ layout: 'nt004' });
+  const outro = new NfseClientFake({ layout: 'nt009' });
   const ok = await criarServicoNfse({
     cliente: outro,
     config: { ...cfg, pastaSaida: join(pasta, 'o'), pastaEstado: join(pasta, 'o') },
@@ -340,4 +340,16 @@ test('consulta ao ADN informa o CNPJ do emitente', async () => {
   };
   await montar(cliente).listar(dez);
   expect(chamadas[0]).toMatchObject({ cnpjConsulta: cfg.emitente.cnpj });
+});
+
+test('rejeição mostra o complemento da SEFIN', async () => {
+  fake.failNextEmit({
+    kind: 'rejection',
+    codigo: 'E1235',
+    descricao: 'Falha no esquema XML do DF-e.',
+    complemento: "campo 'pTotTribSN' inválido",
+  });
+  await expect(montar().emitir(dez)).rejects.toThrow(
+    "Falha no esquema XML do DF-e. (campo 'pTotTribSN' inválido)",
+  );
 });

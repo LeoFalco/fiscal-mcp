@@ -48,5 +48,11 @@ export function carregarConfig(caminho: string = CAMINHO_PADRAO): Config {
     const campos = r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Configuração inválida em ${caminho}: ${campos}`);
   }
-  return r.data;
+  if (r.data.ambiente === 'producao') return r.data;
+  // Nota de teste não pode bloquear a real da mesma competência nem sobrescrever o PDF dela.
+  return {
+    ...r.data,
+    pastaEstado: join(r.data.pastaEstado, 'producao-restrita'),
+    pastaSaida: join(r.data.pastaSaida, 'producao-restrita'),
+  };
 }

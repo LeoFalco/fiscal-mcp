@@ -28,7 +28,7 @@ import { cnpjDaChave, competenciaDaChave, dadosDaDps } from './chave.js';
 import { explicarRejeicao } from './mensagens.js';
 
 export type ClienteNfse = Pick<
-  NfseClient<'nt004'>,
+  NfseClient<'nt009'>,
   'emitir' | 'fetchByNsu' | 'replayPendingEvents' | 'gerarDanfse'
 >;
 

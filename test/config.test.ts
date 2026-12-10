@@ -37,3 +37,13 @@ test('exige ambiente', () => {
 test('arquivo ausente explica onde criar', () => {
   expect(() => carregarConfig('/nao/existe/config.json')).toThrow('/nao/existe/config.json');
 });
+
+test('produção restrita guarda estado e PDFs à parte da produção', () => {
+  const base = { ...minimo, pastaEstado: '/tmp/estado' };
+  const teste = carregarConfig(arquivo(base));
+  expect(teste.pastaEstado).toBe('/tmp/estado/producao-restrita');
+  expect(teste.pastaSaida).toBe('/tmp/notas/producao-restrita');
+  const real = carregarConfig(arquivo({ ...base, ambiente: 'producao' }));
+  expect(real.pastaEstado).toBe('/tmp/estado');
+  expect(real.pastaSaida).toBe('/tmp/notas');
+});

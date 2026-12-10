@@ -14,7 +14,7 @@ async function principal(): Promise<void> {
   const cliente = clientePreguicoso(
     async () =>
       new NfseClient({
-        layout: 'nt004',
+        layout: 'nt009',
         ambiente: config.ambiente === 'producao' ? Ambiente.Producao : Ambiente.ProducaoRestrita,
         certificado: await carregarCertificado(config, lerSegredoDoKeychain),
         dpsCounter: criarContadorEmArquivo(config.pastaEstado),

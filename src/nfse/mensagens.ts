@@ -1,5 +1,6 @@
 import type { ReceitaRejectionError } from 'open-nfse';
 
 export function explicarRejeicao(e: ReceitaRejectionError): string {
-  return `Rejeitada pela SEFIN [${e.codigo}]: ${e.descricao}`;
+  const complemento = e.complemento ? ` (${e.complemento})` : '';
+  return `Rejeitada pela SEFIN [${e.codigo}]: ${e.descricao}${complemento}`;
 }

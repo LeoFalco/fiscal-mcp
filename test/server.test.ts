@@ -11,7 +11,7 @@ import { criarServicoNfse } from '../src/nfse/servico.js';
 import { criarServidor } from '../src/server.js';
 
 let cliente: Client;
-let fake: NfseClientFake<'nt004'>;
+let fake: NfseClientFake<'nt009'>;
 
 beforeEach(async () => {
   const pasta = mkdtempSync(join(tmpdir(), 'srv-'));
@@ -26,7 +26,7 @@ beforeEach(async () => {
     pastaEstado: join(pasta, 'estado'),
     ambiente: 'producao-restrita',
   };
-  fake = new NfseClientFake({ layout: 'nt004' });
+  fake = new NfseClientFake({ layout: 'nt009' });
   const agora = () => new Date('2026-12-10T15:00:00-03:00');
   const servico = criarServicoNfse({
     cliente: fake,
