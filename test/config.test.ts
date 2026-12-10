@@ -43,8 +43,8 @@ test('config do formato antigo explica o formato novo', () => {
   expect(() => carregarConfig(arquivo(antigo))).toThrow(/formato antigo.*clientes/s);
 });
 
-test('recusa clientes vazio e CNPJ repetido', () => {
-  expect(() => carregarConfig(arquivo({ ...minimo, clientes: {} }))).toThrow(/clientes/);
+test('aceita clientes vazio e recusa CNPJ repetido', () => {
+  expect(carregarConfig(arquivo({ ...minimo, clientes: {} })).clientes).toEqual({});
   const repetido = {
     ...minimo,
     clientes: { ...minimo.clientes, gama: { ...minimo.clientes.acme, nome: 'OUTRO' } },

@@ -21,7 +21,8 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
 
 ## Arquitetura
 
-- `src/index.ts` monta tudo: config → estado em arquivo → `NfseClient` real embrulhado em
+- `src/index.ts` monta tudo na primeira chamada de ferramenta (sem config, o MCP sobe e pede o
+  `configurar_empresa`, que faz remontar): config → estado em arquivo → `NfseClient` real embrulhado em
   `clientePreguicoso` (certificado/senha só são lidos na primeira chamada, para o erro aparecer na
   conversa e não derrubar o MCP) → `criarServicoNfse` → `criarServidor`.
 - `src/server.ts`: as ferramentas MCP e o texto das respostas. Erros viram `isError` via
@@ -31,12 +32,15 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
 - `src/estado.ts`: contador de nDPS, `RetryStore` e registro de notas em JSON com escrita atômica;
   produção restrita usa subpastas próprias. `src/trava.ts`: trava de arquivo entre processos (cada
   sessão sobe seu MCP).
+- DAS: `src/simples.ts` calcula a alíquota efetiva (tabelas da LC 123, fator R, RBT12
+  proporcional) e também alimenta o `pTotTribSN` da nota; `src/das.ts` declara e gera o DAS pela
+  Integra Contador (`src/integra.ts`, hoje só no ambiente de demonstração).
 - `src/fuso.ts` força `TZ=America/Sao_Paulo` e precisa ser o primeiro import do `index.ts`; o
   `vitest.config.ts` faz o mesmo para os testes pegarem erro de UTC.
 
 ## Invariantes que não podem quebrar
 
-- Emitir e cancelar só depois de `elicitInput` aceito pelo usuário; `confirmar: true` vem do modelo e não
+- Emitir, cancelar e declarar o PGDAS-D só depois de `elicitInput` aceito pelo usuário; `confirmar: true` vem do modelo e não
   basta. Cliente sem capability `elicitation` não emite.
 - Nada de nota em dobro: a emissão roda sob a trava e só sai depois de resolver as DPS pendentes e
   conferir o ADN (salvo `mesmoAssim`). Os passos e o porquê estão em `docs/design.md`.

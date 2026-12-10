@@ -24,6 +24,18 @@ export function formatarCompetencia(c: Competencia): string {
   return `${String(c.mes).padStart(2, '0')}/${c.ano}`;
 }
 
+/** Os 12 meses antes de c, do mais antigo ao mais recente. */
+export function mesesAnteriores(c: Competencia): Competencia[] {
+  return Array.from({ length: 12 }, (_, i) =>
+    competenciaDeData(new Date(c.ano, c.mes - 13 + i, 1)),
+  );
+}
+
+/** AAAAMM, como o PGDAS-D usa. */
+export function aaaamm(c: Competencia): string {
+  return `${c.ano}${String(c.mes).padStart(2, '0')}`;
+}
+
 export function mesmaCompetencia(a: Competencia, b: Competencia): boolean {
   return a.mes === b.mes && a.ano === b.ano;
 }

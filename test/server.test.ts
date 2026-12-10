@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -7,6 +7,7 @@ import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { NfseClientFake } from 'open-nfse/testing';
 import { beforeEach, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
+import type { ServicoDas } from '../src/das.js';
 import { criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
 import { criarServicoNfse, type ServicoNfse } from '../src/nfse/servico.js';
 import { criarServidor } from '../src/server.js';
@@ -77,8 +78,11 @@ test('lista as ferramentas', async () => {
   expect(tools.map((t) => t.name).sort()).toEqual([
     'baixar_nfse',
     'cadastrar_cliente',
+    'calcular_das',
     'cancelar_nfse',
+    'declarar_simples',
     'emitir_nfse',
+    'gerar_das',
     'listar_nfse_do_mes',
     'resumo_faturamento',
   ]);
@@ -127,6 +131,7 @@ test('nota emitida sem PDF mostra o aviso', async () => {
       tomador: { cnpj: '99888777000100', nome: 'ACME LTDA' },
       valor: 5000,
       servico: '010101',
+      percentualTributos: 6,
       existentes: [],
     }),
     listar: async () => ({ notas: [], total: 0 }),
@@ -295,4 +300,121 @@ test('cadastrar cliente com apelido inválido é recusado', async () => {
     valorPadrao: 10,
   });
   expect(r.erro).toBe(true);
+});
+
+test('a prévia mostra o percentual de tributos do Simples', async () => {
+  const r = await texto('emitir_nfse', {});
+  expect(r.texto).toContain('Tributos do Simples na nota: 6,00%');
+});
+
+test('sem config, as ferramentas pedem o configurar_empresa; configurado, funcionam', async () => {
+  const { configurarEmpresa } = await import('../src/config.js');
+  const caminho = join(pasta, 'novo', 'config.json');
+  let montado: ServicoNfse | undefined;
+  const obter = () => {
+    if (!montado)
+      throw new Error('Ainda não há configuração. Configure pela ferramenta configurar_empresa.');
+    return montado;
+  };
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await criarServidor(
+    obter,
+    () => new Date('2026-12-10T15:00:00-03:00'),
+    async (campos) => {
+      const cfg = await configurarEmpresa(caminho, campos);
+      montado = { avisoCertificado: async () => undefined } as unknown as ServicoNfse;
+      return cfg;
+    },
+  ).connect(a);
+  const c = clienteMcp();
+  await c.connect(b);
+  const chamar = async (name: string, args: Record<string, unknown>) => {
+    const r = await c.callTool({ name, arguments: args });
+    return { erro: r.isError === true, texto: (r.content as { text: string }[])[0]?.text ?? '' };
+  };
+  expect((await chamar('listar_nfse_do_mes', { competencia: '12/2026' })).texto).toContain(
+    'configurar_empresa',
+  );
+  const incompleto = await chamar('configurar_empresa', { certificado: '~/cert.p12' });
+  expect(incompleto.erro).toBe(true);
+  expect(incompleto.texto).toContain('emitente');
+  const ok = await chamar('configurar_empresa', {
+    certificado: '/tmp/cert.p12',
+    pastaSaida: '/tmp/notas',
+    emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
+    servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'SERVIÇOS' },
+    simples: { anexo: 'V', folhaMensal: 3000 },
+    integraContador: { ambiente: 'demonstracao' },
+  });
+  expect(ok.erro).toBe(false);
+  expect(ok.texto).toContain('Anexo V');
+  expect(ok.texto).toContain('nenhum; cadastre com cadastrar_cliente');
+  expect(ok.texto).toContain('security add-generic-password');
+  const salvo = JSON.parse(readFileSync(caminho, 'utf8'));
+  expect(salvo.simples).toEqual({ anexo: 'V', folhaMensal: 3000 });
+  const depois = await chamar('configurar_empresa', { simples: { folhaMensal: 0 } });
+  expect(depois.erro).toBe(false);
+  expect(JSON.parse(readFileSync(caminho, 'utf8')).simples).toEqual({ anexo: 'V', folhaMensal: 0 });
+});
+
+function servidorComDas(das: Partial<ServicoDas>) {
+  return { avisoCertificado: async () => undefined, das } as unknown as ServicoNfse;
+}
+
+const previaDas = {
+  ambiente: 'demonstracao' as const,
+  calculo: { receitaMes: 10_000, valor: 600, anexo: 'III', aliquotaEfetiva: 0.06 },
+  valoresDevidos: [{ codigoTributo: 1006, valor: 600 }],
+  totalSerpro: 600,
+};
+
+test('declarar_simples: sem confirmar só simula; com aceite transmite os valores vistos', async () => {
+  const declarados: unknown[] = [];
+  const das = {
+    ambiente: 'demonstracao' as const,
+    previa: async () => previaDas,
+    declarar: async (p: typeof previaDas) => {
+      declarados.push(p.valoresDevidos);
+      return {
+        idDeclaracao: '00000000202611001',
+        recibo: '/tmp/r.pdf',
+        declaracao: null,
+        mensagens: [],
+      };
+    },
+  } as unknown as ServicoDas;
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await criarServidor(servidorComDas(das), () => new Date('2026-12-10T15:00:00-03:00')).connect(a);
+  const c = clienteMcp();
+  await c.connect(b);
+  const chamar = async (args: Record<string, unknown>) =>
+    (
+      (await c.callTool({ name: 'declarar_simples', arguments: args })).content as {
+        text: string;
+      }[]
+    )[0]?.text ?? '';
+
+  const simulada = await chamar({});
+  expect(simulada).toContain('nada transmitido');
+  expect(simulada).toContain('PGDAS-D de 11/2026');
+  expect(declarados).toHaveLength(0);
+
+  resposta = 'decline';
+  expect(await chamar({ confirmar: true })).toContain('Nada foi transmitido');
+  expect(declarados).toHaveLength(0);
+
+  resposta = 'accept';
+  const feita = await chamar({ confirmar: true });
+  expect(feita).toContain('00000000202611001');
+  expect(perguntas.at(-1)?.split('\n')[0]).toBe(
+    'Transmitir a declaração do PGDAS-D de 11/2026: receita R$ 10.000,00, DAS R$ 600,00?',
+  );
+  expect(perguntas.at(-1)?.split('\n')[1]).toContain('demonstração');
+  expect(declarados).toEqual([previaDas.valoresDevidos]);
+});
+
+test('ferramentas do DAS sem Integra Contador explicam o que falta', async () => {
+  const r = await texto('gerar_das', {});
+  expect(r.erro).toBe(true);
+  expect(r.texto).toContain('integraContador');
 });

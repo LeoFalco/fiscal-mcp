@@ -623,3 +623,54 @@ test('baixar nota cancelada gera PDF novo com a marca', async () => {
   expect(b.pdfPath).not.toBe(r.pdfPath);
   expect(opcoes).toEqual([{ situacao: 'cancelada' }]);
 });
+
+test('com perfil do Simples a nota leva a alíquota efetiva do mês', async () => {
+  cfg.simples = { anexo: 'III', folhaMensal: 0 };
+  // 12 meses de 25 mil antes de dez/2026: RBT12 de 300 mil, alíquota efetiva de 8,08%.
+  semearAdn(
+    Array.from({ length: 12 }, (_, i) => {
+      const d = new Date(2025, 11 + i, 10);
+      const aamm = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const dia = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-10`;
+      return notaDoPortal(chave(i + 1, undefined, aamm), 25_000, dia);
+    }),
+  );
+  const s = montar();
+  expect((await s.previa(dez)).percentualTributos).toBe(8.08);
+  const r = await s.emitir(dez);
+  if (r.status !== 'emitida') throw new Error('fixture');
+  const { nfse } = await fake.fetchByChave(r.chaveAcesso);
+  expect(JSON.stringify(nfse.infNFSe.DPS.infDPS.valores)).toContain('"pTotTribSN":8.08');
+  const d = await s.calcularDas(dez);
+  expect(d.receitaMes).toBe(5000);
+  expect(d.valor).toBe(404);
+});
+
+test('sem perfil do Simples a nota leva o percentual fixo do config', async () => {
+  expect((await montar().previa(dez)).percentualTributos).toBe(6);
+  await expect(montar().calcularDas(dez)).rejects.toThrow('perfil do Simples');
+});
+
+test('percentual diferente do mostrado na prévia não emite', async () => {
+  cfg.simples = { anexo: 'III', folhaMensal: 0 };
+  const s = montar();
+  await expect(s.emitir(dez, { percentualEsperado: 5 })).rejects.toThrow('Nada foi transmitido');
+  expect(fake.emittedChaves).toHaveLength(0);
+});
+
+test('perfil sem histórico de 12 meses avisa que o RBT12 pode estar baixo', async () => {
+  cfg.simples = { anexo: 'III', folhaMensal: 0 };
+  const p = await montar().previa(dez);
+  expect(p.avisoPercentual).toContain('subestimado');
+  cfg.simples = { anexo: 'III', folhaMensal: 0, inicioAtividade: { ano: 2026, mes: 6 } };
+  expect((await montar().previa(dez)).avisoPercentual).toBeUndefined();
+});
+
+test('cálculo do DAS recusa com NFS-e pendente de reenvio', async () => {
+  cfg.simples = { anexo: 'III', folhaMensal: 0 };
+  fake.failNextEmit({ kind: 'transient', message: 'timeout' });
+  const s = montar();
+  expect((await s.emitir(dez)).status).toBe('pendente');
+  const semReenvio: ClienteNfse = { ...fakeComoCliente(), replayPendingEvents: async () => [] };
+  await expect(montar(semReenvio).calcularDas(dez)).rejects.toThrow('pendente de reenvio');
+});
