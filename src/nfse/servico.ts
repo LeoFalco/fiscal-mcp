@@ -10,6 +10,7 @@ import {
   RegimeApuracaoSimplesNacional,
   RegimeEspecialTributacao,
   type RetryStore,
+  StatusDistribuicao,
   TipoDocumento,
   UnreadableAuthorizedNfseError,
 } from 'open-nfse';
@@ -22,6 +23,8 @@ import {
 } from '../competencia.js';
 import type { Config } from '../config.js';
 import type { NotaRegistrada, Registro } from '../estado.js';
+import { comTrava } from '../trava.js';
+import { cnpjDaChave, competenciaDaChave, dadosDaDps } from './chave.js';
 import { explicarRejeicao } from './mensagens.js';
 
 export type ClienteNfse = Pick<
@@ -38,7 +41,7 @@ export type Previa = {
 };
 
 export type Emitida =
-  | { status: 'emitida'; chaveAcesso: string; pdfPath: string }
+  | { status: 'emitida'; chaveAcesso: string; pdfPath: string | null; aviso?: string }
   | { status: 'pendente'; mensagem: string }
   | { status: 'autorizada-ilegivel'; chaveAcesso: string; mensagem: string };
 
@@ -67,7 +70,7 @@ export function criarServicoNfse(deps: {
     const toma = inf.toma?.identificador;
     const prest = nfse.infNFSe.emit.identificador;
     return {
-      // parseNfseXml devolve a data à meia-noite local.
+      // parseNfseXml devolve meia-noite de Brasília; os acessores locais assumem o Mac no fuso BR.
       competencia: competenciaDeData(d),
       tomadorCnpj: toma && 'CNPJ' in toma ? toma.CNPJ : '',
       valor: inf.valores.vServPrest.vServ,
@@ -80,23 +83,45 @@ export function criarServicoNfse(deps: {
     let ultimoNsu = await registro.ultimoNsu();
     for (;;) {
       const r = await cliente.fetchByNsu({ ultimoNsu });
+      if (r.status === StatusDistribuicao.Rejeicao) {
+        const motivos = r.erros.map((e) => `${e.codigo ?? ''} ${e.descricao ?? ''}`.trim());
+        throw new Error(
+          `O ADN recusou a consulta das notas (${motivos.join('; ') || 'sem motivo'}). ` +
+            'Sem ela não dá para garantir que a competência ainda não tem nota.',
+        );
+      }
       for (const doc of r.documentos) {
         if (doc.tipoDocumento !== TipoDocumento.Nfse) continue;
-        const nfse = parseNfseXml(doc.xmlDocumento);
-        const dados = dadosDaNota(nfse);
-        if (dados.prestadorCnpj !== config.emitente.cnpj) continue;
+        // O ADN também distribui notas em que o CNPJ é só tomador: filtra pela chave antes de ler o XML.
+        if (cnpjDaChave(doc.chaveAcesso) !== config.emitente.cnpj) continue;
         const xmlPath = join(config.pastaEstado, 'xml', `${doc.chaveAcesso}.xml`);
-        await gravar(xmlPath, doc.xmlDocumento);
-        await registro.adicionar({
-          chaveAcesso: doc.chaveAcesso,
-          competencia: dados.competencia,
-          tomadorCnpj: dados.tomadorCnpj,
-          valor: dados.valor,
-          xmlPath,
-          pdfPath: null,
-          origem: 'adn',
-          situacao: 'autorizada',
-        });
+        let nota: NotaRegistrada;
+        try {
+          const dados = dadosDaNota(parseNfseXml(doc.xmlDocumento));
+          nota = {
+            chaveAcesso: doc.chaveAcesso,
+            competencia: dados.competencia,
+            tomadorCnpj: dados.tomadorCnpj,
+            valor: dados.valor,
+            xmlPath,
+            pdfPath: null,
+            origem: 'adn',
+            situacao: 'autorizada',
+          };
+        } catch {
+          nota = {
+            chaveAcesso: doc.chaveAcesso,
+            competencia: competenciaDaChave(doc.chaveAcesso),
+            tomadorCnpj: config.tomador.cnpj,
+            valor: 0,
+            xmlPath,
+            pdfPath: null,
+            origem: 'adn',
+            situacao: 'autorizada-ilegivel',
+          };
+        }
+        await registro.adicionar(nota);
+        await gravar(xmlPath, doc.xmlDocumento).catch(() => undefined);
       }
       if (r.ultimoNsu <= ultimoNsu || r.documentos.length === 0) break;
       ultimoNsu = r.ultimoNsu;
@@ -132,27 +157,40 @@ export function criarServicoNfse(deps: {
     return new Date(c.ano, c.mes, 0);
   }
 
+  /**
+   * Registra a nota antes de tocar no disco: falha ao gravar XML ou PDF não pode deixar uma nota
+   * autorizada fora do registro, senão a próxima chamada emite outra.
+   */
   async function registrarAutorizada(
     c: Competencia,
     valor: number,
     emissao: { chaveAcesso: string; xmlNfse: string; nfse: NFSe },
-  ): Promise<{ chaveAcesso: string; pdfPath: string }> {
+  ): Promise<{ chaveAcesso: string; pdfPath: string | null; aviso?: string }> {
     const { chaveAcesso, xmlNfse, nfse } = emissao;
     const xmlPath = join(config.pastaEstado, 'xml', `${chaveAcesso}.xml`);
-    await gravar(xmlPath, xmlNfse);
-    const pdfPath = join(config.pastaSaida, nomeDoPdf(c));
-    await gravar(pdfPath, await cliente.gerarDanfse(nfse));
     await registro.adicionar({
       chaveAcesso,
       competencia: c,
       tomadorCnpj: config.tomador.cnpj,
       valor,
       xmlPath,
-      pdfPath,
+      pdfPath: null,
       origem: 'mcp',
       situacao: 'autorizada',
     });
-    return { chaveAcesso, pdfPath };
+    try {
+      await gravar(xmlPath, xmlNfse);
+      const pdfPath = join(config.pastaSaida, nomeDoPdf(c));
+      await gravar(pdfPath, await cliente.gerarDanfse(nfse));
+      await registro.definirPdf(chaveAcesso, pdfPath);
+      return { chaveAcesso, pdfPath };
+    } catch (e) {
+      return {
+        chaveAcesso,
+        pdfPath: null,
+        aviso: `A nota foi autorizada, mas não consegui gravar o XML ou o PDF: ${(e as Error).message}`,
+      };
+    }
   }
 
   async function registrarIlegivel(
@@ -161,7 +199,6 @@ export function criarServicoNfse(deps: {
     e: UnreadableAuthorizedNfseError,
   ) {
     const xmlPath = join(config.pastaEstado, 'xml', `${e.chaveAcesso}.xml`);
-    if (e.xmlNfse) await gravar(xmlPath, e.xmlNfse);
     await registro.adicionar({
       chaveAcesso: e.chaveAcesso,
       competencia: c,
@@ -172,20 +209,26 @@ export function criarServicoNfse(deps: {
       origem: 'mcp',
       situacao: 'autorizada-ilegivel',
     });
+    if (e.xmlNfse) await gravar(xmlPath, e.xmlNfse).catch(() => undefined);
   }
 
   /** Reenvia as DPS pendentes e registra as que a SEFIN autorizou nesse meio-tempo. */
   async function reprocessarPendentes(): Promise<void> {
+    // A lib apaga do store o que resolve; os dados da DPS precisam ser lidos antes.
+    const antes = new Map((await retryStore.list()).map((p) => [p.id, dadosDaDps(p.xmlAssinado)]));
     for (const item of await cliente.replayPendingEvents(retryStore)) {
-      const p = await registro.pendente(item.id);
-      if (item.status === 'still_pending' || !p) continue;
       if (item.status === 'success_emission') {
         const nfse = item.emission.nfse as NFSe;
-        await registrarAutorizada(p.competencia, p.valor, { ...item.emission, nfse });
+        const dados = dadosDaNota(nfse);
+        await registrarAutorizada(dados.competencia, dados.valor, { ...item.emission, nfse });
       } else if (item.status === 'success_emission_unreadable') {
-        await registrarIlegivel(p.competencia, p.valor, item.error);
+        const dps = antes.get(item.id);
+        await registrarIlegivel(
+          dps?.competencia ?? competenciaDaChave(item.error.chaveAcesso),
+          dps?.valor ?? 0,
+          item.error,
+        );
       }
-      await registro.removerPendente(item.id);
     }
   }
 
@@ -200,6 +243,10 @@ export function criarServicoNfse(deps: {
   }
 
   async function emitir(c: Competencia, valor = config.valorPadrao): Promise<Emitida> {
+    return comTrava(join(config.pastaEstado, 'emitir.lock'), () => emitirSemTrava(c, valor));
+  }
+
+  async function emitirSemTrava(c: Competencia, valor: number): Promise<Emitida> {
     const rotulo = formatarCompetencia(c);
     await reprocessarPendentes();
     if ((await retryStore.list()).some(isPendingEmission)) {
@@ -244,16 +291,15 @@ export function criarServicoNfse(deps: {
     }
 
     if (resultado.status === 'retry_pending') {
+      // A lib real já gravou no store; o save idempotente cobre clientes que não gravam (o fake).
       await retryStore.save(resultado.pending);
-      await registro.salvarPendente(resultado.pending.id, { competencia: c, valor });
       return {
         status: 'pendente',
         mensagem: `A SEFIN não respondeu (${resultado.error.message}). A DPS ficou guardada para reenvio.`,
       };
     }
 
-    const { chaveAcesso, pdfPath } = await registrarAutorizada(c, valor, resultado.nfse);
-    return { status: 'emitida', chaveAcesso, pdfPath };
+    return { status: 'emitida', ...(await registrarAutorizada(c, valor, resultado.nfse)) };
   }
 
   return { previa, emitir, listar };

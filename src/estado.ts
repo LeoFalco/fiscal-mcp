@@ -86,12 +86,10 @@ export function criarRetryStoreEmArquivo(pasta: string): RetryStore {
 export function criarRegistro(pasta: string) {
   const notas = join(pasta, 'notas.json');
   const nsu = join(pasta, 'nsu.json');
-  const pendentes = join(pasta, 'pendentes.json');
-  type Pendente = { competencia: Competencia; valor: number };
-  const lerPendentes = () => lerJson<Record<string, Pendente>>(pendentes, {});
   const emFila = fila();
   const todas = () => lerJson<NotaRegistrada[]>(notas, []);
   return {
+    todas,
     listar: async (c: Competencia) =>
       (await todas()).filter((n) => mesmaCompetencia(n.competencia, c)),
     adicionar: (n: NotaRegistrada) =>
@@ -102,14 +100,13 @@ export function criarRegistro(pasta: string) {
       }),
     ultimoNsu: async () => (await lerJson<{ ultimoNsu: number }>(nsu, { ultimoNsu: 0 })).ultimoNsu,
     salvarUltimoNsu: (n: number) => escreverJsonAtomico(nsu, { ultimoNsu: n }),
-    /** Competência e valor de cada DPS pendente, que o PendingEvent da lib não carrega. */
-    salvarPendente: (id: string, p: Pendente) =>
-      emFila(async () => escreverJsonAtomico(pendentes, { ...(await lerPendentes()), [id]: p })),
-    pendente: async (id: string): Promise<Pendente | undefined> => (await lerPendentes())[id],
-    removerPendente: (id: string) =>
+    definirPdf: (chave: string, pdfPath: string) =>
       emFila(async () => {
-        const { [id]: _, ...resto } = await lerPendentes();
-        await escreverJsonAtomico(pendentes, resto);
+        const atuais = await todas();
+        await escreverJsonAtomico(
+          notas,
+          atuais.map((n) => (n.chaveAcesso === chave ? { ...n, pdfPath } : n)),
+        );
       }),
   };
 }

@@ -62,8 +62,10 @@ export function criarServidor(
           return linhas.join('\n');
         }
         const r = await servico.emitir(c, valor);
-        if (r.status === 'emitida')
-          return `NFS-e emitida.\nChave: ${r.chaveAcesso}\nPDF: ${r.pdfPath}`;
+        if (r.status === 'emitida') {
+          const destino = r.pdfPath ? `PDF: ${r.pdfPath}` : (r.aviso ?? 'PDF não gerado.');
+          return `NFS-e emitida.\nChave: ${r.chaveAcesso}\n${destino}`;
+        }
         if (r.status === 'autorizada-ilegivel') return `${r.mensagem}\nChave: ${r.chaveAcesso}`;
         return r.mensagem;
       }),

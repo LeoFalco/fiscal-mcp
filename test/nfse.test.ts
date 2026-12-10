@@ -1,7 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type NfseEmitResult, TipoDocumento, UnreadableAuthorizedNfseError } from 'open-nfse';
+import {
+  type NfseEmitResult,
+  StatusDistribuicao,
+  TipoDocumento,
+  UnreadableAuthorizedNfseError,
+} from 'open-nfse';
 import { NfseClientFake } from 'open-nfse/testing';
 import { beforeEach, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
@@ -49,6 +54,11 @@ function notaDoPortal(chave: string, valor: number, dCompet = '2026-12-05') {
   return { chave, xml };
 }
 
+/** Chave de acesso no formato real: município, ambiente, CNPJ, número, AAMM, código e DV. */
+function chave(n: number, cnpj = '11222333000181', aamm = '2612'): string {
+  return `355030822${cnpj}${String(n).padStart(13, '0')}${aamm}0000000001`;
+}
+
 function semearAdn(docs: { chave: string; xml: string }[]) {
   fake.seed.dfe(
     docs.map((d, i) => ({
@@ -81,10 +91,11 @@ test('emite, grava PDF e registra', async () => {
   expect(r.status).toBe('emitida');
   if (r.status !== 'emitida') return;
   expect(r.pdfPath).toBe(join(cfg.pastaSaida, 'NFS-e Dez.2026.pdf'));
-  expect(existsSync(r.pdfPath)).toBe(true);
+  expect(existsSync(r.pdfPath ?? '')).toBe(true);
   const notas = await criarRegistro(cfg.pastaEstado).listar(dez);
   expect(notas.map((n) => [n.chaveAcesso, n.origem])).toEqual([[r.chaveAcesso, 'mcp']]);
   expect(existsSync(notas[0]?.xmlPath ?? '')).toBe(true);
+  expect(notas[0]?.pdfPath).toBe(r.pdfPath);
 });
 
 test('segunda emissão da competência é recusada', async () => {
@@ -97,7 +108,7 @@ test('segunda emissão da competência é recusada', async () => {
 });
 
 test('nota emitida pelo portal (ADN) bloqueia nova emissão', async () => {
-  semearAdn([notaDoPortal('PORTAL1', 5000)]);
+  semearAdn([notaDoPortal(chave(1), 5000)]);
   await expect(montar().emitir(dez)).rejects.toThrow('Já existe NFS-e da competência 12/2026');
   expect(fake.emittedChaves).toHaveLength(0);
 });
@@ -142,7 +153,7 @@ test('rejeição vira mensagem com o código', async () => {
 test('listar soma notas do MCP e do ADN e avança o cursor', async () => {
   const s = montar();
   await s.emitir(dez);
-  semearAdn([notaDoPortal('PORTAL1', 5000)]);
+  semearAdn([notaDoPortal(chave(1), 5000)]);
   const r = await s.listar(dez);
   expect(r.notas).toHaveLength(2);
   expect(r.total).toBe(10000);
@@ -159,18 +170,18 @@ function fakeComoCliente(): ClienteNfse {
 }
 
 test('nota do ADN de outro mês ou de outro emitente não conta', async () => {
-  const outroEmitente = notaDoPortal('PORTAL2', 500);
+  const outroEmitente = notaDoPortal(chave(2, '11222333000181'), 500);
   outroEmitente.xml = outroEmitente.xml.replace(
     '<emit><CNPJ>11222333000181',
     '<emit><CNPJ>11222333000181',
   );
   semearAdn([
-    notaDoPortal('PORTAL1', 5000, '2026-11-30'),
+    notaDoPortal(chave(1, undefined, '2611'), 5000, '2026-11-30'),
     outroEmitente,
-    notaDoPortal('PORTAL3', 5000, '2026-12-01'),
+    notaDoPortal(chave(3), 5000, '2026-12-01'),
   ]);
   const r = await montar().listar(dez);
-  expect(r.notas.map((n) => n.chaveAcesso)).toEqual(['PORTAL3']);
+  expect(r.notas.map((n) => n.chaveAcesso)).toEqual([chave(3)]);
 });
 
 test('reenvio autorizado da pendente é registrado e impede nova emissão', async () => {
@@ -241,4 +252,79 @@ test('dCompet é o dia de hoje no fuso local, e o último dia nos meses passados
   if (r2.status !== 'emitida') throw new Error('não emitiu');
   const d2 = emissaoDoFake(fake, r2.chaveAcesso).nfse.infNFSe.DPS.infDPS.dCompet;
   expect([d2.getFullYear(), d2.getMonth() + 1, d2.getDate()]).toEqual([2026, 11, 30]);
+});
+
+// Achados da revisão final.
+
+test('C1: falha ao gravar o PDF não tira a nota do registro', async () => {
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(join(pasta, 'arquivo'), 'x');
+  cfg = { ...cfg, pastaSaida: join(pasta, 'arquivo', 'sub') };
+  const s = montar();
+  const r = await s.emitir(dez);
+  expect(r.status).toBe('emitida');
+  if (r.status === 'emitida') expect(r.pdfPath).toBeNull();
+  await expect(s.emitir(dez)).rejects.toThrow('Já existe NFS-e');
+  expect(fake.emittedChaves).toHaveLength(1);
+});
+
+test('I1: ADN recusando a consulta impede a emissão', async () => {
+  const cliente: ClienteNfse = {
+    ...fakeComoCliente(),
+    fetchByNsu: async () =>
+      ({
+        status: StatusDistribuicao.Rejeicao,
+        documentos: [],
+        alertas: [],
+        erros: [{ codigo: 'E2220', descricao: 'certificado sem permissão' }],
+        ultimoNsu: 0,
+      }) as unknown as Awaited<ReturnType<ClienteNfse['fetchByNsu']>>,
+  };
+  await expect(montar(cliente).emitir(dez)).rejects.toThrow('ADN recusou a consulta');
+  expect(fake.emittedChaves).toHaveLength(0);
+});
+
+test('I2: duas emissões simultâneas geram uma nota só', async () => {
+  const s = montar();
+  const r = await Promise.allSettled([s.emitir(dez), montar().emitir(dez)]);
+  expect(r.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+  expect(fake.emittedChaves).toHaveLength(1);
+});
+
+test('I2: trava de processo morto é retomada', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(cfg.pastaEstado, { recursive: true });
+  writeFileSync(join(cfg.pastaEstado, 'emitir.lock'), '999999');
+  expect((await montar().emitir(dez)).status).toBe('emitida');
+});
+
+test('I2b: reenvio autorizado é registrado mesmo sem o pendentes.json', async () => {
+  const outro = new NfseClientFake({ layout: 'nt004' });
+  const ok = await criarServicoNfse({
+    cliente: outro,
+    config: { ...cfg, pastaSaida: join(pasta, 'o'), pastaEstado: join(pasta, 'o') },
+    registro: criarRegistro(join(pasta, 'o')),
+    retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
+    agora,
+  }).emitir(dez);
+  if (ok.status !== 'emitida') throw new Error('fixture');
+  const cliente: ClienteNfse = {
+    ...fakeComoCliente(),
+    replayPendingEvents: async () => [
+      { id: 'x', status: 'success_emission', emission: emissaoDoFake(outro, ok.chaveAcesso) },
+    ],
+  };
+  await expect(montar(cliente).emitir(dez)).rejects.toThrow('Já existe NFS-e');
+  expect(fake.emittedChaves).toHaveLength(0);
+});
+
+test('I3: documento ilegível de terceiro é ignorado; o próprio fica registrado como ilegível', async () => {
+  const terceiro = notaDoPortal(chave(4, '00574753000100'), 1);
+  terceiro.xml = '<lixo/>';
+  const proprio = { chave: chave(9), xml: '<lixo/>' };
+  semearAdn([terceiro, proprio]);
+  const r = await montar().listar(dez);
+  expect(r.notas.map((n) => [n.chaveAcesso, n.situacao])).toEqual([
+    [proprio.chave, 'autorizada-ilegivel'],
+  ]);
 });

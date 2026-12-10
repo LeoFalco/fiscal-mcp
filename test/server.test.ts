@@ -81,3 +81,31 @@ test('listar depois de emitir', async () => {
   expect(r.texto).toContain('1 nota');
   expect(r.texto).toContain('5.000,00');
 });
+
+test('nota emitida sem PDF mostra o aviso', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const bloqueio = join(mkdtempSync(join(tmpdir(), 'blq-')), 'arquivo');
+  writeFileSync(bloqueio, 'x');
+  const servico = {
+    previa: async () => {
+      throw new Error('não usado');
+    },
+    listar: async () => ({ notas: [], total: 0 }),
+    emitir: async () => ({
+      status: 'emitida' as const,
+      chaveAcesso: 'CHAVE1',
+      pdfPath: null,
+      aviso: 'A nota foi autorizada, mas não consegui gravar o XML ou o PDF: EACCES',
+    }),
+  };
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await criarServidor(servico, () => new Date('2026-12-10T15:00:00-03:00')).connect(a);
+  const c = new Client({ name: 't', version: '1' });
+  await c.connect(b);
+  const r = await c.callTool({ name: 'emitir_nfse', arguments: { confirmar: true } });
+  const t = (r.content as { text: string }[]).map((x) => x.text).join('\n');
+  expect(t).toContain('CHAVE1');
+  expect(t).toContain('não consegui gravar');
+  expect(bloqueio).toBeTruthy();
+});
