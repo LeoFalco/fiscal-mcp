@@ -20,7 +20,7 @@ const cliente = z.object({
 
 const esquema = z.object({
   certificado: z.string().min(1),
-  ambiente: z.enum(['producao', 'producao-restrita']),
+  ambiente: z.enum(['producao', 'producao-restrita']).default('producao'),
   pastaSaida: z.string().min(1),
   pastaEstado: z.string().default(join(homedir(), '.local', 'share', 'fiscal-mcp')),
   emitente: z.object({

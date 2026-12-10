@@ -9,9 +9,9 @@ Por baixo usa a [`open-nfse`](https://www.npmjs.com/package/open-nfse): monta a 
 com o seu certificado A1 e transmite à SEFIN Nacional. O DANFSe sai em PDF na pasta que você
 escolher.
 
-> **Aviso:** a nota fiscal é um documento com efeito tributário. Teste primeiro na produção
-> restrita (`"ambiente": "producao-restrita"`), confira a prévia antes de confirmar e, na
-> dúvida, fale com o seu contador. O software vem sem garantia (licença MIT).
+> **Aviso:** a nota fiscal é um documento com efeito tributário. O ambiente padrão é a produção,
+> com validade fiscal: para testar, use `"ambiente": "producao-restrita"`. Confira o resumo
+> antes de confirmar e, na dúvida, fale com o seu contador. O software vem sem garantia (licença MIT).
 
 ## Ferramentas
 
@@ -23,6 +23,13 @@ escolher.
 Parâmetros de `emitir_nfse`: `cliente` (apelido no config; obrigatório se houver mais de um),
 `competencia` (`MM/AAAA`, padrão: mês atual), `valor` (padrão: o `valorPadrao` do cliente),
 `confirmar` e `mesmoAssim`.
+
+## Confirmação pelo usuário
+
+O parâmetro `confirmar` é passado pelo assistente, então não prova que você concordou. Antes de
+transmitir, o MCP pergunta direto a você, numa caixa de confirmação do cliente (recurso
+_elicitation_ do MCP), com ambiente, competência, tomador, serviço e valor. Só emite se você
+aceitar. Cliente MCP sem esse recurso não emite.
 
 ## Requisitos
 
@@ -57,7 +64,6 @@ aponta para outro caminho.
 ```json
 {
   "certificado": "/home/voce/.config/fiscal-mcp/cert.p12",
-  "ambiente": "producao-restrita",
   "pastaSaida": "/home/voce/Documentos/notas",
   "emitente": { "cnpj": "11222333000181", "codMunicipio": "3550308" },
   "percentualTributosSN": 6,
@@ -82,7 +88,7 @@ aponta para outro caminho.
 | Campo                  | O que é                                                                                                                                      |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `certificado`          | Caminho do `.pfx` ou `.p12`.                                                                                                                 |
-| `ambiente`             | `producao-restrita` (teste, sem validade) ou `producao`. O teste guarda estado e PDFs numa subpasta à parte.                                 |
+| `ambiente`             | Opcional. `producao` (padrão) ou `producao-restrita` (teste, sem validade). O teste guarda estado e PDFs numa subpasta à parte.              |
 | `pastaSaida`           | Onde os PDFs são gravados.                                                                                                                   |
 | `pastaEstado`          | Opcional. Contador de DPS, pendências, registro de notas e XMLs. Padrão: `~/.local/share/fiscal-mcp`.                                        |
 | `emitente`             | CNPJ (14 dígitos, sem pontuação) e código IBGE do município (7 dígitos).                                                                     |
@@ -91,7 +97,7 @@ aponta para outro caminho.
 | `clientes`             | Um apelido por cliente, com CNPJ, nome, `valorPadrao` em reais e, se quiser, um `servico` próprio. Dois apelidos não podem ter o mesmo CNPJ. |
 | `nomePdf`              | Opcional. Modelo do nome do PDF, com `{numero}`, `{cliente}`, `{AAAA}`, `{MM}` e `{Mmm}` (mês abreviado: Jan, Fev...).                       |
 
-Troque `ambiente` para `producao` só depois de uma emissão de teste bem-sucedida.
+Para a primeira nota, vale uma rodada com `"ambiente": "producao-restrita"` antes.
 
 ### 4. Registro no cliente MCP
 

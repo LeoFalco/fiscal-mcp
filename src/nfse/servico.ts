@@ -34,6 +34,7 @@ export type ClienteNfse = Pick<
 >;
 
 export type Previa = {
+  ambiente: Config['ambiente'];
   competencia: Competencia;
   cliente: string;
   tomador: { cnpj: string; nome: string };
@@ -269,6 +270,7 @@ export function criarServicoNfse(deps: {
   async function previa(c: Competencia, apelido?: string, valor?: number): Promise<Previa> {
     const cli = resolverCliente(config, apelido);
     return {
+      ambiente: config.ambiente,
       competencia: c,
       cliente: cli.apelido,
       tomador: { cnpj: cli.cnpj, nome: cli.nome },
