@@ -7,7 +7,7 @@ import { z } from 'zod';
 const caminho = z
   .string()
   .min(1)
-  .transform((p) => p.replace(/^~(?=$|[\\/])/, homedir()));
+  .transform((p) => (/^~($|[\\/])/.test(p) ? join(homedir(), p.slice(1)) : p));
 
 const cnpj = z.string().regex(/^\d{14}$/, 'CNPJ com 14 dígitos, sem pontuação');
 
