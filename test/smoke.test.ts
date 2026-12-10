@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { versao } from '../src/index.js';
+import { versao } from '../src/versao.js';
 
 test('fumaça', () => {
   expect(1 + 1).toBe(2);
