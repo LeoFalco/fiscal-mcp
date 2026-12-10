@@ -1,11 +1,31 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { competenciaDeData, formatarCompetencia, parseCompetencia } from './competencia.js';
-import type { ServicoNfse } from './nfse/servico.js';
+import type { Previa, ServicoNfse } from './nfse/servico.js';
 import { versao } from './versao.js';
 
 const reais = (v: number) =>
   v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }).replace(/ /g, ' ');
+
+const AMBIENTES = {
+  producao: 'Produção (nota com validade fiscal)',
+  'producao-restrita': 'Produção restrita (teste, sem validade)',
+};
+
+function resumo(p: Previa): string[] {
+  const linhas = [
+    `NFS-e de ${formatarCompetencia(p.competencia)} para ${p.cliente}`,
+    `Ambiente: ${AMBIENTES[p.ambiente]}`,
+    `Tomador: ${p.tomador.nome} (${p.tomador.cnpj})`,
+    `Serviço: ${p.servico}`,
+    `Valor: ${reais(p.valor)}`,
+  ];
+  for (const n of p.existentes) {
+    const quem = n.tomadorCnpj ? '' : ' (ilegível, tomador desconhecido)';
+    linhas.push(`Atenção: já existe nota nesta competência${quem}, chave ${n.chaveAcesso}.`);
+  }
+  return linhas;
+}
 
 type Resposta = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
@@ -55,25 +75,32 @@ export function criarServidor(
         const c = competencia(texto);
         if (!confirmar) {
           const p = await servico.previa(c, cliente, valor);
-          const linhas = [
-            `Prévia da NFS-e de ${formatarCompetencia(c)} para ${p.cliente}:`,
-            `Tomador: ${p.tomador.nome} (${p.tomador.cnpj})`,
-            `Serviço: ${p.servico}`,
-            `Valor: ${reais(p.valor)}`,
-          ];
-          for (const n of p.existentes) {
-            const quem = n.tomadorCnpj ? '' : ' (ilegível, tomador desconhecido)';
-            linhas.push(
-              `Atenção: já existe nota nesta competência${quem}, chave ${n.chaveAcesso}.`,
-            );
-          }
-          linhas.push(
+          return [
+            `Prévia da ${resumo(p).join('\n')}`,
             p.existentes.length > 0 && !mesmoAssim
               ? 'Para emitir outra mesmo assim, chame com confirmar: true e mesmoAssim: true.'
-              : 'Para emitir, chame de novo com confirmar: true.',
-          );
-          return linhas.join('\n');
+              : 'Para emitir, chame de novo com confirmar: true; o usuário confirma na tela.',
+          ].join('\n');
         }
+        // A confirmação vem do usuário, não do parâmetro: quem passa confirmar é o modelo.
+        if (!servidor.server.getClientCapabilities()?.elicitation) {
+          throw new Error(
+            'Este cliente MCP não pergunta ao usuário (falta suporte a elicitation), e o fiscal-mcp ' +
+              'só emite com a confirmação dele na tela. Nada foi transmitido.',
+          );
+        }
+        const p = await servico.previa(c, cliente, valor);
+        if (p.existentes.length > 0 && !mesmoAssim) {
+          throw new Error(
+            `${resumo(p).join('\n')}\nSe a segunda nota é intencional, chame de novo com mesmoAssim: true.`,
+          );
+        }
+        const decisao = await servidor.server.elicitInput({
+          message: `Emitir esta NFS-e?\n${resumo(p).join('\n')}`,
+          requestedSchema: { type: 'object', properties: {} },
+        });
+        if (decisao.action !== 'accept')
+          return 'Emissão cancelada pelo usuário. Nada foi transmitido.';
         const r = await servico.emitir(c, { cliente, valor, mesmoAssim });
         if (r.status === 'emitida') {
           const destino = r.pdfPath ? `PDF: ${r.pdfPath}` : (r.aviso ?? 'PDF não gerado.');

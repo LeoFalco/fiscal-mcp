@@ -96,3 +96,8 @@ test('apelido só com letras, números, hífen e sublinhado', () => {
   const ruim = { ...minimo, clientes: { 'a/b': minimo.clientes.acme } };
   expect(() => carregarConfig(arquivo(ruim))).toThrow(/apelido/);
 });
+
+test('ambiente padrão é produção', () => {
+  const { ambiente: _, ...semAmbiente } = minimo;
+  expect(carregarConfig(arquivo(semAmbiente)).ambiente).toBe('producao');
+});

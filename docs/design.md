@@ -7,7 +7,8 @@ Emitir a NFS-e mensal de uma PJ do Simples Nacional sem abrir o portal: pedir ao
 
 ## Antiobjetivos (falha mesmo que funcione)
 
-- Emitir sem confirmação explícita na conversa (`confirmar: true`).
+- Emitir sem o usuário aceitar o resumo na tela (elicitation do MCP); `confirmar: true` vem do
+  modelo e não basta.
 - Duas notas para o mesmo cliente e competência sem `mesmoAssim: true`.
 - Senha do certificado em arquivo versionado, log ou resposta da ferramenta.
 - Reemitir uma nota autorizada cuja resposta veio ilegível.

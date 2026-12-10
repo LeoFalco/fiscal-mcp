@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { NfseClientFake } from 'open-nfse/testing';
 import { beforeEach, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
@@ -12,8 +13,27 @@ import { criarServidor } from '../src/server.js';
 
 let cliente: Client;
 let fake: NfseClientFake<'nt009'>;
+let resposta: 'accept' | 'decline' | 'cancel';
+let perguntas: string[];
+
+/** Cliente MCP que responde à pergunta de confirmação; sem resposta, não declara o recurso. */
+function clienteMcp(responde = true): Client {
+  const c = new Client(
+    { name: 'teste', version: '1' },
+    { capabilities: responde ? { elicitation: {} } : {} },
+  );
+  if (responde) {
+    c.setRequestHandler(ElicitRequestSchema, async (req) => {
+      perguntas.push(req.params.message);
+      return { action: resposta };
+    });
+  }
+  return c;
+}
 
 beforeEach(async () => {
+  resposta = 'accept';
+  perguntas = [];
   const pasta = mkdtempSync(join(tmpdir(), 'srv-'));
   const cfg: Config = {
     emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
@@ -37,7 +57,7 @@ beforeEach(async () => {
   });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await criarServidor(servico, agora).connect(a);
-  cliente = new Client({ name: 'teste', version: '1' });
+  cliente = clienteMcp();
   await cliente.connect(b);
 });
 
@@ -88,9 +108,15 @@ test('nota emitida sem PDF mostra o aviso', async () => {
   const bloqueio = join(mkdtempSync(join(tmpdir(), 'blq-')), 'arquivo');
   writeFileSync(bloqueio, 'x');
   const servico = {
-    previa: async () => {
-      throw new Error('não usado');
-    },
+    previa: async () => ({
+      ambiente: 'producao' as const,
+      competencia: { mes: 12, ano: 2026 },
+      cliente: 'acme',
+      tomador: { cnpj: '99888777000100', nome: 'ACME LTDA' },
+      valor: 5000,
+      servico: '010101',
+      existentes: [],
+    }),
     listar: async () => ({ notas: [], total: 0 }),
     emitir: async () => ({
       status: 'emitida' as const,
@@ -102,7 +128,7 @@ test('nota emitida sem PDF mostra o aviso', async () => {
   };
   const [a, b] = InMemoryTransport.createLinkedPair();
   await criarServidor(servico, () => new Date('2026-12-10T15:00:00-03:00')).connect(a);
-  const c = new Client({ name: 't', version: '1' });
+  const c = clienteMcp();
   await c.connect(b);
   const r = await c.callTool({ name: 'emitir_nfse', arguments: { confirmar: true } });
   const t = (r.content as { text: string }[]).map((x) => x.text).join('\n');
@@ -121,4 +147,54 @@ test('listar mostra o apelido do cliente', async () => {
   await texto('emitir_nfse', { confirmar: true });
   const r = await texto('listar_nfse_do_mes', { competencia: '12/2026' });
   expect(r.texto).toContain('acme (99888777000100)');
+});
+
+test('emitir pergunta ao usuário com o resumo e o ambiente antes de transmitir', async () => {
+  const r = await texto('emitir_nfse', { confirmar: true });
+  expect(r.erro).toBe(false);
+  expect(perguntas).toHaveLength(1);
+  for (const trecho of [
+    'Produção restrita',
+    '12/2026',
+    'ACME LTDA',
+    '99888777000100',
+    '5.000,00',
+  ]) {
+    expect(perguntas[0]).toContain(trecho);
+  }
+  expect(fake.emittedChaves).toHaveLength(1);
+});
+
+test('usuário recusando a pergunta não emite', async () => {
+  resposta = 'decline';
+  const r = await texto('emitir_nfse', { confirmar: true });
+  expect(r.texto).toContain('cancelada');
+  expect(fake.emittedChaves).toHaveLength(0);
+});
+
+test('cliente sem suporte à pergunta não emite', async () => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const servico = {
+    previa: async () => {
+      throw new Error('não deveria chegar aqui');
+    },
+    listar: async () => ({ notas: [], total: 0 }),
+    emitir: async () => {
+      throw new Error('emitiu sem confirmação');
+    },
+    nomeDoTomador: (cnpj: string | null) => cnpj ?? '',
+  };
+  await criarServidor(servico).connect(a);
+  const c = clienteMcp(false);
+  await c.connect(b);
+  const r = await c.callTool({ name: 'emitir_nfse', arguments: { confirmar: true } });
+  const t = (r.content as { text: string }[]).map((x) => x.text).join('\n');
+  expect(r.isError).toBe(true);
+  expect(t).toContain('confirmação');
+  expect(t).not.toContain('emitiu');
+});
+
+test('a prévia mostra o ambiente', async () => {
+  const r = await texto('emitir_nfse', {});
+  expect(r.texto).toContain('Ambiente: Produção restrita');
 });
