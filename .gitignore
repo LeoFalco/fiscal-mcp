@@ -4,3 +4,4 @@ coverage/
 .superpowers/
 *.pfx
 *.p12
+docs/superpowers/
