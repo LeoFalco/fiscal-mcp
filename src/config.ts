@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { escreverJsonAtomico } from './estado.js';
 
 /** O JSON não passa por shell, então ~ chegaria literal e viraria uma pasta chamada "~". */
 const caminho = z
@@ -44,6 +46,7 @@ const esquema = z.object({
 
 export type Config = z.infer<typeof esquema>;
 export type Servico = z.infer<typeof servico>;
+export type ClienteNovo = z.input<typeof cliente>;
 export type ClienteResolvido = {
   apelido: string;
   cnpj: string;
@@ -63,6 +66,10 @@ export function carregarConfig(
   } catch (e) {
     throw new Error(`Não consegui ler a configuração em ${caminho}: ${(e as Error).message}`);
   }
+  return validarConfig(bruto, caminho);
+}
+
+function validarConfig(bruto: unknown, caminho: string): Config {
   if (bruto && typeof bruto === 'object' && 'certificadoPfx' in bruto) {
     throw new Error(
       `A configuração em ${caminho} está no formato antigo. Troque certificadoPfx por certificado ` +
@@ -97,6 +104,29 @@ export function carregarConfig(
     pastaEstado: join(r.data.pastaEstado, 'producao-restrita'),
     pastaSaida: join(r.data.pastaSaida, 'producao-restrita'),
   };
+}
+
+/**
+ * Grava um cliente novo no arquivo de config e no config já carregado. Valida o arquivo inteiro
+ * antes de gravar, com as mesmas regras da subida (apelido, CNPJ repetido).
+ */
+export async function adicionarCliente(
+  caminho: string,
+  cfg: Config,
+  apelido: string,
+  novo: ClienteNovo,
+): Promise<void> {
+  const bruto = JSON.parse(await readFile(caminho, 'utf8')) as {
+    clientes?: Record<string, unknown>;
+  };
+  if (bruto.clientes && Object.hasOwn(bruto.clientes, apelido)) {
+    throw new Error(`O cliente "${apelido}" já está no config.`);
+  }
+  const atualizado = { ...bruto, clientes: { ...bruto.clientes, [apelido]: novo } };
+  const valido = validarConfig(atualizado, caminho);
+  await escreverJsonAtomico(caminho, atualizado);
+  const cliente = valido.clientes[apelido];
+  if (cliente) cfg.clientes[apelido] = cliente;
 }
 
 export function resolverCliente(cfg: Config, apelido?: string): ClienteResolvido {

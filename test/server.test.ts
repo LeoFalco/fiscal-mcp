@@ -8,13 +8,15 @@ import { NfseClientFake } from 'open-nfse/testing';
 import { beforeEach, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
 import { criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
-import { criarServicoNfse } from '../src/nfse/servico.js';
+import { criarServicoNfse, type ServicoNfse } from '../src/nfse/servico.js';
 import { criarServidor } from '../src/server.js';
 
 let cliente: Client;
 let fake: NfseClientFake<'nt009'>;
 let resposta: 'accept' | 'decline' | 'cancel';
 let perguntas: string[];
+let pasta: string;
+let validade: Date;
 
 /** Cliente MCP que responde à pergunta de confirmação; sem resposta, não declara o recurso. */
 function clienteMcp(responde = true): Client {
@@ -34,7 +36,8 @@ function clienteMcp(responde = true): Client {
 beforeEach(async () => {
   resposta = 'accept';
   perguntas = [];
-  const pasta = mkdtempSync(join(tmpdir(), 'srv-'));
+  validade = new Date('2027-06-01T00:00:00-03:00');
+  pasta = mkdtempSync(join(tmpdir(), 'srv-'));
   const cfg: Config = {
     emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
     servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'PRESTAÇÃO DE SERVIÇOS' },
@@ -54,6 +57,8 @@ beforeEach(async () => {
     registro: criarRegistro(cfg.pastaEstado),
     retryStore: criarRetryStoreEmArquivo(cfg.pastaEstado),
     agora,
+    validadeCertificado: async () => validade,
+    caminhoConfig: join(pasta, 'config.json'),
   });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await criarServidor(servico, agora).connect(a);
@@ -67,9 +72,16 @@ async function texto(nome: string, args: Record<string, unknown>) {
   return { erro: r.isError === true, texto: conteudo.map((c) => c.text).join('\n') };
 }
 
-test('lista só as duas ferramentas', async () => {
+test('lista as ferramentas', async () => {
   const { tools } = await cliente.listTools();
-  expect(tools.map((t) => t.name).sort()).toEqual(['emitir_nfse', 'listar_nfse_do_mes']);
+  expect(tools.map((t) => t.name).sort()).toEqual([
+    'baixar_nfse',
+    'cadastrar_cliente',
+    'cancelar_nfse',
+    'emitir_nfse',
+    'listar_nfse_do_mes',
+    'resumo_faturamento',
+  ]);
 });
 
 test('sem confirmar mostra a prévia e não emite', async () => {
@@ -125,7 +137,7 @@ test('nota emitida sem PDF mostra o aviso', async () => {
       aviso: 'A nota foi autorizada, mas não consegui gravar o XML ou o PDF: EACCES',
     }),
     nomeDoTomador: (cnpj: string | null) => cnpj ?? '',
-  };
+  } as unknown as ServicoNfse;
   const [a, b] = InMemoryTransport.createLinkedPair();
   await criarServidor(servico, () => new Date('2026-12-10T15:00:00-03:00')).connect(a);
   const c = clienteMcp();
@@ -188,7 +200,7 @@ test('cliente sem suporte à pergunta não emite', async () => {
       throw new Error('emitiu sem confirmação');
     },
     nomeDoTomador: (cnpj: string | null) => cnpj ?? '',
-  };
+  } as unknown as ServicoNfse;
   await criarServidor(servico).connect(a);
   const c = clienteMcp(false);
   await c.connect(b);
@@ -202,4 +214,85 @@ test('cliente sem suporte à pergunta não emite', async () => {
 test('a prévia mostra o ambiente', async () => {
   const r = await texto('emitir_nfse', {});
   expect(r.texto).toContain('Ambiente: Produção restrita');
+});
+
+const JUSTIFICATIVA = 'Valor emitido errado na nota';
+
+async function emitida(): Promise<string> {
+  await texto('emitir_nfse', { confirmar: true });
+  const ch = fake.emittedChaves[0];
+  if (!ch) throw new Error('fixture');
+  perguntas = [];
+  return ch;
+}
+
+test('cancelar sem confirmar mostra a nota e não cancela', async () => {
+  const ch = await emitida();
+  const r = await texto('cancelar_nfse', {
+    chave: ch,
+    motivo: 'erro-emissao',
+    justificativa: JUSTIFICATIVA,
+  });
+  expect(r.erro).toBe(false);
+  expect(r.texto).toContain('5.000,00');
+  expect(r.texto).toContain('confirmar: true');
+  expect(fake.cancelledChaves).toHaveLength(0);
+});
+
+test('cancelar pergunta na tela e só cancela com o aceite', async () => {
+  const ch = await emitida();
+  const args = { chave: ch, motivo: 'erro-emissao', justificativa: JUSTIFICATIVA, confirmar: true };
+  resposta = 'decline';
+  expect((await texto('cancelar_nfse', args)).texto).toContain('Nada foi transmitido');
+  expect(fake.cancelledChaves).toHaveLength(0);
+  resposta = 'accept';
+  const r = await texto('cancelar_nfse', args);
+  expect(r.texto).toContain('cancelada');
+  expect(perguntas[1]?.split('\n')[0]).toMatch(/^Cancelar a NFS-e \d+ de R\$ 5\.000,00 para acme/);
+  expect(perguntas[1]?.split('\n')[1]).toBe('Ambiente: Produção restrita (teste, sem validade)');
+  expect(fake.cancelledChaves).toEqual([ch]);
+  const l = await texto('listar_nfse_do_mes', { competencia: '12/2026' });
+  expect(l.texto).toContain('cancelada');
+  expect(l.texto).toContain('total R$ 0,00');
+});
+
+test('justificativa curta é recusada antes de tudo', async () => {
+  const ch = await emitida();
+  const r = await texto('cancelar_nfse', {
+    chave: ch,
+    motivo: 'outros',
+    justificativa: 'curta',
+    confirmar: true,
+  });
+  expect(r.erro).toBe(true);
+  expect(perguntas).toHaveLength(0);
+});
+
+test('baixar devolve o PDF', async () => {
+  const ch = await emitida();
+  const r = await texto('baixar_nfse', { chave: ch });
+  expect(r.texto).toMatch(/PDF: .*NFS-e \d+ acme 2026-12\.pdf/);
+});
+
+test('resumo de faturamento mostra RBT12 e o teto', async () => {
+  const r = await texto('resumo_faturamento', { competencia: '12/2026' });
+  expect(r.erro).toBe(false);
+  expect(r.texto).toContain('RBT12 para o DAS de 12/2026: R$ 0,00');
+  expect(r.texto).toContain('teto de R$ 4.800.000,00');
+});
+
+test('prévia avisa do certificado perto de vencer', async () => {
+  validade = new Date('2026-12-25T00:00:00-03:00');
+  const r = await texto('emitir_nfse', {});
+  expect(r.texto).toContain('Atenção: O certificado vence em 15 dias');
+});
+
+test('cadastrar cliente com apelido inválido é recusado', async () => {
+  const r = await texto('cadastrar_cliente', {
+    apelido: 'a/b',
+    cnpj: '11.444.777/0001-61',
+    nome: 'BETA',
+    valorPadrao: 10,
+  });
+  expect(r.erro).toBe(true);
 });

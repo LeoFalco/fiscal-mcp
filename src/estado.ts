@@ -12,7 +12,7 @@ export type NotaRegistrada = {
   xmlPath: string;
   pdfPath: string | null;
   origem: 'mcp' | 'adn';
-  situacao: 'autorizada' | 'autorizada-ilegivel';
+  situacao: 'autorizada' | 'autorizada-ilegivel' | 'cancelada';
 };
 
 export type Registro = ReturnType<typeof criarRegistro>;
@@ -103,14 +103,20 @@ export function criarRegistro(pasta: string) {
         if (atuais.some((a) => a.chaveAcesso === n.chaveAcesso)) return;
         await escreverJsonAtomico(notas, [...atuais, n]);
       }),
-    ultimoNsu: async () => (await lerJson<{ ultimoNsu: number }>(nsu, { ultimoNsu: 0 })).ultimoNsu,
-    salvarUltimoNsu: (n: number) => escreverJsonAtomico(nsu, { ultimoNsu: n }),
-    definirPdf: (chave: string, pdfPath: string) =>
+    // Cursor gravado antes de os eventos de cancelamento serem lidos pulou todos eles: relê do zero
+    // uma vez. adicionar ignora nota repetida, então a releitura só acrescenta os cancelamentos.
+    ultimoNsu: async () => {
+      const r = await lerJson<{ ultimoNsu: number; eventos?: boolean }>(nsu, { ultimoNsu: 0 });
+      return r.eventos ? r.ultimoNsu : 0;
+    },
+    salvarUltimoNsu: (n: number) => escreverJsonAtomico(nsu, { ultimoNsu: n, eventos: true }),
+    buscar: async (chave: string) => (await todas()).find((n) => n.chaveAcesso === chave),
+    atualizar: (chave: string, mudanca: Partial<Pick<NotaRegistrada, 'pdfPath' | 'situacao'>>) =>
       emFila(async () => {
         const atuais = await todas();
         await escreverJsonAtomico(
           notas,
-          atuais.map((n) => (n.chaveAcesso === chave ? { ...n, pdfPath } : n)),
+          atuais.map((n) => (n.chaveAcesso === chave ? { ...n, ...mudanca } : n)),
         );
       }),
   };

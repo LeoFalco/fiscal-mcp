@@ -1,10 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  type JustificativaCancelamento,
   type NfseEmitResult,
   StatusDistribuicao,
   TipoDocumento,
+  TipoEvento,
   UnreadableAuthorizedNfseError,
 } from 'open-nfse';
 import { NfseClientFake } from 'open-nfse/testing';
@@ -33,6 +35,7 @@ function config(pasta: string): Config {
 let pasta: string;
 let fake: NfseClientFake<'nt009'>;
 let cfg: Config;
+let validade: Date;
 
 function montar(cliente: ClienteNfse = fake) {
   return criarServicoNfse({
@@ -41,6 +44,8 @@ function montar(cliente: ClienteNfse = fake) {
     registro: criarRegistro(cfg.pastaEstado),
     retryStore: criarRetryStoreEmArquivo(cfg.pastaEstado),
     agora,
+    validadeCertificado: async () => validade,
+    caminhoConfig: join(pasta, 'config.json'),
   });
 }
 
@@ -76,6 +81,7 @@ beforeEach(() => {
   pasta = mkdtempSync(join(tmpdir(), 'nfse-'));
   fake = new NfseClientFake({ layout: 'nt009' });
   cfg = config(pasta);
+  validade = new Date('2027-06-01T00:00:00-03:00');
 });
 
 test('prévia não emite', async () => {
@@ -169,6 +175,8 @@ function fakeComoCliente(): ClienteNfse {
     fetchByNsu: fake.fetchByNsu.bind(fake),
     replayPendingEvents: fake.replayPendingEvents.bind(fake),
     gerarDanfse: fake.gerarDanfse.bind(fake),
+    cancelar: fake.cancelar.bind(fake),
+    fetchByChave: fake.fetchByChave.bind(fake),
   };
 }
 
@@ -200,6 +208,8 @@ test('reenvio autorizado da pendente é registrado e impede nova emissão', asyn
     registro: criarRegistro(join(pasta, 'o')),
     retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
     agora,
+    validadeCertificado: async () => validade,
+    caminhoConfig: join(pasta, 'config.json'),
   }).emitir(dez);
   if (ok.status !== 'emitida' || !pendente) throw new Error('fixture');
   let emitiu = 0;
@@ -308,6 +318,8 @@ test('I2b: reenvio autorizado é registrado mesmo sem o pendentes.json', async (
     registro: criarRegistro(join(pasta, 'o')),
     retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
     agora,
+    validadeCertificado: async () => validade,
+    caminhoConfig: join(pasta, 'config.json'),
   }).emitir(dez);
   if (ok.status !== 'emitida') throw new Error('fixture');
   const cliente: ClienteNfse = {
@@ -440,4 +452,174 @@ test('trava ocupada diz qual arquivo apagar', async () => {
   const trava = join(cfg.pastaEstado, 'emitir.lock');
   writeFileSync(trava, String(process.pid));
   await expect(montar().emitir(dez)).rejects.toThrow(trava);
+});
+
+const MOTIVO = '1' as JustificativaCancelamento;
+const JUSTIFICATIVA = 'Valor emitido errado, nota substituída';
+
+test('cancelar marca a nota, guarda o evento e libera a competência', async () => {
+  const s = montar();
+  const r = await s.emitir(dez);
+  if (r.status !== 'emitida') throw new Error('fixture');
+  expect(await s.cancelar(r.chaveAcesso, MOTIVO, JUSTIFICATIVA)).toEqual({ status: 'cancelada' });
+  expect(fake.cancelledChaves).toContain(r.chaveAcesso);
+  const nota = await criarRegistro(cfg.pastaEstado).buscar(r.chaveAcesso);
+  expect(nota?.situacao).toBe('cancelada');
+  expect(existsSync(join(cfg.pastaEstado, 'xml', `${r.chaveAcesso}-cancelamento.xml`))).toBe(true);
+  expect((await s.listar(dez)).total).toBe(0);
+  expect((await s.emitir(dez)).status).toBe('emitida');
+  await expect(s.cancelar(r.chaveAcesso, MOTIVO, JUSTIFICATIVA)).rejects.toThrow(
+    'já está cancelada',
+  );
+});
+
+test('cancelar recusa chave de outro emitente, inválida ou desconhecida', async () => {
+  const s = montar();
+  await expect(s.cancelar(chave(1, '11444777000161'), MOTIVO, JUSTIFICATIVA)).rejects.toThrow(
+    'não foi emitida por 11222333000181',
+  );
+  await expect(s.cancelar('123', MOTIVO, JUSTIFICATIVA)).rejects.toThrow('50 caracteres');
+  await expect(s.cancelar(chave(9), MOTIVO, JUSTIFICATIVA)).rejects.toThrow('Não achei a nota');
+  expect(fake.cancelledChaves).toHaveLength(0);
+});
+
+test('cancelamento recusado pela SEFIN deixa a nota autorizada', async () => {
+  const s = montar();
+  const r = await s.emitir(dez);
+  if (r.status !== 'emitida') throw new Error('fixture');
+  fake.failNextCancel({ kind: 'rejection', codigo: 'E0840', descricao: 'Prazo expirado' });
+  await expect(s.cancelar(r.chaveAcesso, MOTIVO, JUSTIFICATIVA)).rejects.toThrow('[E0840]');
+  expect((await criarRegistro(cfg.pastaEstado).buscar(r.chaveAcesso))?.situacao).toBe('autorizada');
+});
+
+test('cancelamento feito no portal chega pelo ADN e libera a competência', async () => {
+  const nota = notaDoPortal(chave(1), 5000);
+  fake.seed.dfe([
+    {
+      nsu: 100,
+      chaveAcesso: nota.chave,
+      tipoDocumento: TipoDocumento.Nfse,
+      tipoEvento: null,
+      xmlDocumento: nota.xml,
+      dataHoraGeracao: new Date('2026-12-05T10:00:00Z'),
+    },
+    {
+      nsu: 101,
+      chaveAcesso: nota.chave,
+      tipoDocumento: TipoDocumento.Evento,
+      tipoEvento: TipoEvento.Cancelamento,
+      xmlDocumento: '<evento/>',
+      dataHoraGeracao: new Date('2026-12-06T10:00:00Z'),
+    },
+  ]);
+  const s = montar();
+  const r = await s.listar(dez);
+  expect(r.notas.map((n) => n.situacao)).toEqual(['cancelada']);
+  expect(r.total).toBe(0);
+  expect((await s.emitir(dez)).status).toBe('emitida');
+});
+
+test('baixar devolve o PDF do disco ou gera de novo se sumiu', async () => {
+  const s = montar();
+  const r = await s.emitir(dez);
+  if (r.status !== 'emitida' || !r.pdfPath) throw new Error('fixture');
+  expect((await s.baixar(r.chaveAcesso)).pdfPath).toBe(r.pdfPath);
+  rmSync(r.pdfPath);
+  const novo = await s.baixar(r.chaveAcesso);
+  expect(existsSync(novo.pdfPath)).toBe(true);
+  expect((await criarRegistro(cfg.pastaEstado).buscar(r.chaveAcesso))?.pdfPath).toBe(novo.pdfPath);
+});
+
+test('faturamento soma os 12 meses anteriores e o ano, sem canceladas', async () => {
+  semearAdn([
+    notaDoPortal(chave(1, undefined, '2512'), 1000, '2025-12-10'),
+    notaDoPortal(chave(2, undefined, '2511'), 300, '2025-11-10'), // fora da janela
+    notaDoPortal(chave(3, undefined, '2611'), 2000, '2026-11-10'),
+    notaDoPortal(chave(4), 4000, '2026-12-05'), // a própria competência não entra no RBT12
+  ]);
+  const s = montar();
+  const nova = await s.emitir({ mes: 6, ano: 2026 }, { valor: 700 });
+  if (nova.status !== 'emitida') throw new Error('fixture');
+  await s.cancelar(nova.chaveAcesso, MOTIVO, JUSTIFICATIVA);
+  const f = await s.faturamento(dez);
+  expect(f.meses).toHaveLength(12);
+  expect(f.meses[0]?.competencia).toEqual({ mes: 12, ano: 2025 });
+  expect(f.meses[11]?.competencia).toEqual({ mes: 11, ano: 2026 });
+  expect(f.rbt12).toBe(3000);
+  expect(f.ano).toBe(6000);
+});
+
+test('aviso do certificado: vencido, perto de vencer e longe', async () => {
+  validade = new Date('2027-06-01T00:00:00-03:00');
+  expect(await montar().avisoCertificado()).toBeUndefined();
+  validade = new Date('2026-12-20T15:00:00-03:00');
+  expect(await montar().avisoCertificado()).toContain('vence em 10 dias');
+  validade = new Date('2026-12-01T00:00:00-03:00');
+  expect(await montar().avisoCertificado()).toContain('venceu em 01/12/2026');
+});
+
+test('cadastrar cliente grava no config e já vale para emitir', async () => {
+  const caminho = join(pasta, 'config.json');
+  const { pastaEstado: _e, pastaSaida: _s, ...noArquivo } = cfg;
+  writeFileSync(caminho, JSON.stringify({ ...noArquivo, pastaEstado: pasta, pastaSaida: pasta }));
+  const s = montar();
+  await s.cadastrarCliente('beta', { cnpj: '11444777000161', nome: 'BETA SA', valorPadrao: 900 });
+  const salvo = JSON.parse(readFileSync(caminho, 'utf8'));
+  expect(salvo.clientes.beta).toEqual({
+    cnpj: '11444777000161',
+    nome: 'BETA SA',
+    valorPadrao: 900,
+  });
+  expect(salvo.clientes.acme.cnpj).toBe('99888777000100');
+  expect((await s.previa(dez, 'beta')).valor).toBe(900);
+
+  await expect(
+    s.cadastrarCliente('beta', { cnpj: '22333444000181', nome: 'X', valorPadrao: 1 }),
+  ).rejects.toThrow('já está no config');
+  await expect(
+    s.cadastrarCliente('gama', { cnpj: '99888777000100', nome: 'X', valorPadrao: 1 }),
+  ).rejects.toThrow('mesmo CNPJ');
+  await expect(
+    s.cadastrarCliente('delta', { cnpj: '123', nome: 'X', valorPadrao: 1 }),
+  ).rejects.toThrow('14 dígitos');
+  expect(Object.keys(JSON.parse(readFileSync(caminho, 'utf8')).clientes)).toEqual(['acme', 'beta']);
+});
+
+test('evento de cancelamento usa o chNFSe do XML', async () => {
+  const nota = notaDoPortal(chave(1), 5000);
+  fake.seed.dfe([
+    {
+      nsu: 100,
+      chaveAcesso: nota.chave,
+      tipoDocumento: TipoDocumento.Nfse,
+      tipoEvento: null,
+      xmlDocumento: nota.xml,
+      dataHoraGeracao: new Date('2026-12-05T10:00:00Z'),
+    },
+    {
+      nsu: 101,
+      chaveAcesso: chave(77),
+      tipoDocumento: TipoDocumento.Evento,
+      tipoEvento: TipoEvento.Cancelamento,
+      xmlDocumento: `<evento><infEvento><pedRegEvento><infPedReg><chNFSe>${nota.chave}</chNFSe></infPedReg></pedRegEvento></infEvento></evento>`,
+      dataHoraGeracao: new Date('2026-12-06T10:00:00Z'),
+    },
+  ]);
+  expect((await montar().listar(dez)).notas.map((n) => n.situacao)).toEqual(['cancelada']);
+});
+
+test('baixar nota cancelada gera PDF novo com a marca', async () => {
+  const s = montar();
+  const r = await s.emitir(dez);
+  if (r.status !== 'emitida' || !r.pdfPath) throw new Error('fixture');
+  await s.cancelar(r.chaveAcesso, MOTIVO, JUSTIFICATIVA);
+  const opcoes: unknown[] = [];
+  const espia = fake.gerarDanfse.bind(fake);
+  fake.gerarDanfse = async (n, o) => {
+    opcoes.push(o);
+    return espia(n, o);
+  };
+  const b = await s.baixar(r.chaveAcesso);
+  expect(b.pdfPath).not.toBe(r.pdfPath);
+  expect(opcoes).toEqual([{ situacao: 'cancelada' }]);
 });
