@@ -1,8 +1,12 @@
+import { createRequire } from 'node:module';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { competenciaDeData, formatarCompetencia, parseCompetencia } from './competencia.js';
 import type { Previa, ServicoNfse } from './nfse/servico.js';
-import { versao } from './versao.js';
+
+const { version: versao } = createRequire(import.meta.url)('../package.json') as {
+  version: string;
+};
 
 const reais = (v: number) =>
   v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }).replace(/ /g, ' ');

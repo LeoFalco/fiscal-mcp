@@ -418,3 +418,26 @@ test('listar filtra por cliente', async () => {
   expect((await s.listar(dez)).total).toBe(5800);
   expect((await s.listar(dez, 'beta')).notas.map((n) => n.valor)).toEqual([800]);
 });
+
+test('nota ilegível do ADN usa a competência, o valor e o tomador da DPS, não o mês da chave', async () => {
+  const xml =
+    '<quebrado><dCompet>2026-12-20</dCompet><toma><CNPJ>99888777000100</CNPJ></toma>' +
+    '<vServ>700.00</vServ>';
+  semearAdn([{ chave: chave(8, '11222333000181', '2701'), xml }]);
+  const r = await montar().listar(dez, 'acme');
+  expect(r.notas.map((n) => [n.situacao, n.valor, n.tomadorCnpj])).toEqual([
+    ['autorizada-ilegivel', 700, '99888777000100'],
+  ]);
+});
+
+test('tomador sem CNPJ aparece com nome legível', () => {
+  expect(montar().nomeDoTomador('')).toBe('tomador sem CNPJ');
+});
+
+test('trava ocupada diz qual arquivo apagar', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(cfg.pastaEstado, { recursive: true });
+  const trava = join(cfg.pastaEstado, 'emitir.lock');
+  writeFileSync(trava, String(process.pid));
+  await expect(montar().emitir(dez)).rejects.toThrow(trava);
+});
