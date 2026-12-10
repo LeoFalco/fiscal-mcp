@@ -26,8 +26,8 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
   conversa e não derrubar o MCP) → `criarServicoNfse` → `criarServidor`.
 - `src/server.ts`: as duas ferramentas MCP (`emitir_nfse`, `listar_nfse_do_mes`) e o texto das
   respostas. Erros viram `isError` via `responder`.
-- `src/nfse/servico.ts`: a regra de negócio (prévia, emissão, listagem). Recebe tudo por injeção
-  (`cliente`, `config`, `registro`, `retryStore`, `agora`), por isso é testável com fakes.
+- `src/nfse/servico.ts`: a regra de negócio (prévia, emissão, listagem). Recebe tudo por injeção,
+  por isso é testável com fakes.
 - `src/estado.ts`: contador de nDPS, `RetryStore` e registro de notas em JSON com escrita atômica;
   produção restrita usa subpastas próprias. `src/trava.ts`: trava de arquivo entre processos (cada
   sessão sobe seu MCP).
@@ -37,18 +37,15 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
 ## Invariantes que não podem quebrar
 
 - Emitir só depois de `elicitInput` aceito pelo usuário; `confirmar: true` vem do modelo e não
-  basta. Cliente sem capability `elicitation` não emite. O Claude Code mostra só as 3 primeiras
-  linhas da pergunta: valor, ambiente e tomador ficam nelas.
-- Ordem da emissão, sob a trava: reenviar DPS pendentes → recusar se ainda houver pendente →
-  sincronizar com o ADN e recusar se o cliente já tem nota na competência (salvo `mesmoAssim`;
-  nota ilegível conta para todos) → emitir → registrar antes de gravar XML/PDF.
+  basta. Cliente sem capability `elicitation` não emite.
+- Nada de nota em dobro: a emissão roda sob a trava e só sai depois de resolver as DPS pendentes e
+  conferir o ADN (salvo `mesmoAssim`). Os passos e o porquê estão em `docs/design.md`.
 - Nunca reemitir nota autorizada cuja resposta veio ilegível.
-- Senha do certificado (`FISCAL_MCP_CERT_PASSWORD` ou Keychain do macOS) nunca em log, resposta ou
-  arquivo versionado.
+- Senha do certificado nunca em log, resposta ou arquivo versionado.
 
 ## PRs
 
 - Título em Conventional Commits em português (`feat: ...`, `fix(nfse): ...`); vira o assunto do
-  commit (merge só por rebase).
+  commit.
 - Seguir `.github/pull_request_template.md`, incluindo o risco para a emissão em produção.
 - Merge pela skill `.claude/skills/pr-merge`, só a pedido explícito.
