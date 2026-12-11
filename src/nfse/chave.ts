@@ -7,7 +7,6 @@ export function cnpjDaChave(chave: string): string {
   return chave.slice(9, 23);
 }
 
-/** Número da NFS-e (nNFSe) sem zeros à esquerda. */
 export function numeroDaChave(chave: string): string {
   return chave.slice(23, 36).replace(/^0+(?=.)/, '');
 }
@@ -32,7 +31,6 @@ export function dadosDaDps(
   };
 }
 
-/** Chave da nota a que um documento de evento se refere. */
 export function chaveDoEvento(xml: string): string | undefined {
   return /<chNFSe>([^<]{50})<\/chNFSe>/.exec(xml)?.[1];
 }

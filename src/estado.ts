@@ -99,7 +99,7 @@ export function criarRegistro(pasta: string) {
         await escreverJsonAtomico(notas, [...atuais, n]);
       }),
     // Cursor de versão anterior relê o ADN do zero uma vez: a releitura acerta o contador de nDPS e
-    // limpa o PDF sem marca d'água das canceladas. adicionar ignora nota repetida.
+    // limpa o PDF sem marca d'água das canceladas.
     ultimoNsu: async () => {
       const r = await lerJson<{ ultimoNsu: number; versao?: number }>(nsu, { ultimoNsu: 0 });
       return r.versao === VERSAO_NSU ? r.ultimoNsu : 0;

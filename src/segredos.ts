@@ -28,7 +28,6 @@ export const ONDE_GUARDAR_SENHA =
 
 const DIA_MS = 86_400_000;
 
-/** Aviso de certificado vencido ou a 30 dias de vencer; undefined quando falta mais. */
 export function avisoDeValidade(validade: Date, agora: Date): string | undefined {
   const dias = Math.ceil((validade.getTime() - agora.getTime()) / DIA_MS);
   const data = validade.toLocaleDateString('pt-BR');

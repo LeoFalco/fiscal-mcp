@@ -111,14 +111,13 @@ export function criarServicoNfse(deps: {
     const d = inf.dCompet;
     const toma = inf.toma?.identificador;
     return {
-      // parseNfseXml devolve meia-noite de Brasília; o index fixa esse fuso (src/fuso.ts).
+      // parseNfseXml devolve meia-noite de Brasília, o fuso que src/fuso.ts fixa.
       competencia: competenciaDeData(d),
       tomadorCnpj: toma && 'CNPJ' in toma ? toma.CNPJ : '',
       valor: inf.valores.vServPrest.vServ,
     };
   }
 
-  /** Traz do ADN as notas novas do emitente para o registro local. */
   async function sincronizarAdn(): Promise<void> {
     let ultimoNsu = await registro.ultimoNsu();
     for (;;) {
@@ -199,10 +198,7 @@ export function criarServicoNfse(deps: {
     return { notas, total: somar(notas) };
   }
 
-  /**
-   * Sincroniza o ADN e devolve as notas do tomador na competência e o percentual do Simples para
-   * uma nota nova de valor. Nota ilegível não diz o tomador: conta para todos, do lado seguro.
-   */
+  /** Nota ilegível não diz o tomador: conta para todos, do lado seguro. */
   async function conferirMes(c: Competencia, cnpj: string, valor: number) {
     await sincronizarAdn();
     const existentes = (await registro.listar(c)).filter(
@@ -300,7 +296,6 @@ export function criarServicoNfse(deps: {
     if (e.xmlNfse) await gravar(xmlPath, e.xmlNfse).catch(() => undefined);
   }
 
-  /** Reenvia as DPS pendentes e registra as que a SEFIN autorizou nesse meio-tempo. */
   async function reprocessarPendentes(): Promise<void> {
     // A lib apaga do store o que resolve; os dados da DPS precisam ser lidos antes.
     const pendentes = await retryStore.list();
@@ -331,7 +326,6 @@ export function criarServicoNfse(deps: {
     }
   }
 
-  /** Sob a trava: reenvia as pendentes e recusa se alguma emissão ainda não foi resolvida. */
   async function resolverPendentes(): Promise<void> {
     await reprocessarPendentes();
     if ((await retryStore.list()).some(isPendingEmission)) {
@@ -438,7 +432,6 @@ export function criarServicoNfse(deps: {
     };
   }
 
-  /** Apelido do cliente com o CNPJ, ou só o CNPJ quando não é cliente do config. */
   function nomeDoTomador(cnpj: string | null): string {
     if (cnpj === null) return 'tomador desconhecido (nota ilegível)';
     if (cnpj === '') return 'tomador sem CNPJ';
@@ -446,7 +439,6 @@ export function criarServicoNfse(deps: {
     return apelido === cnpj ? cnpj : `${apelido} (${cnpj})`;
   }
 
-  /** Nota do emitente pela chave, com a situação atualizada pelo ADN. */
   async function notaDoEmitente(chave: string): Promise<NotaRegistrada> {
     if (chave.length !== 50) {
       throw new Error(`Chave de acesso inválida: "${chave}". São 50 caracteres.`);
@@ -503,12 +495,9 @@ export function criarServicoNfse(deps: {
     });
   }
 
-  /** PDF da nota: o que já está no disco ou um novo, gerado do XML que a SEFIN devolve. */
   async function baixar(chave: string): Promise<{ pdfPath: string; nota: NotaRegistrada }> {
-    // A sincronização em notaDoEmitente zera o pdfPath de nota cancelada no portal.
     const nota = await notaDoEmitente(chave);
     const cancelada = nota.situacao === 'cancelada';
-    // Cancelar zera o pdfPath: PDF guardado de nota cancelada já saiu com a marca d'água.
     if (nota.pdfPath && existsSync(nota.pdfPath)) {
       return { pdfPath: nota.pdfPath, nota };
     }
@@ -524,10 +513,6 @@ export function criarServicoNfse(deps: {
     return { pdfPath, nota };
   }
 
-  /**
-   * Receita dos 12 meses antes de c, do mais antigo ao mais recente, e a do próprio c; as notas
-   * ilegíveis vigentes dessa janela de 13 meses; e se o histórico pode estar incompleto.
-   */
   async function receitas(c: Competencia) {
     const todas = await registro.todas();
     const vigentes = todas.filter(vigente);
@@ -549,7 +534,6 @@ export function criarServicoNfse(deps: {
     return { meses, mes: doMes(c), vigentes, incompleto, ilegiveis };
   }
 
-  /** DAS estimado de c pelo perfil do Simples; extra soma à receita do mês uma nota ainda não emitida. */
   async function calcularDasDoMes(
     c: Competencia,
     extra = 0,
