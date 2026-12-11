@@ -183,7 +183,10 @@ export async function adicionarCliente(
 export function resolverCliente(cfg: Config, apelido?: string): ClienteResolvido {
   const apelidos = Object.keys(cfg.clientes);
   const escolhido = apelido ?? (apelidos.length === 1 ? apelidos[0] : undefined);
-  const c = escolhido === undefined ? undefined : cfg.clientes[escolhido];
+  const c =
+    escolhido !== undefined && Object.hasOwn(cfg.clientes, escolhido)
+      ? cfg.clientes[escolhido]
+      : undefined;
   if (!c || escolhido === undefined) {
     const motivo = apelido ? `Cliente "${apelido}" não está no config.` : 'Informe o cliente.';
     throw new Error(`${motivo} Clientes: ${apelidos.join(', ')}.`);
