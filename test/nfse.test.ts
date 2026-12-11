@@ -666,6 +666,14 @@ test('perfil sem histórico de 12 meses avisa que o RBT12 pode estar baixo', asy
   expect((await montar().previa(dez)).avisoPercentual).toBeUndefined();
 });
 
+test('nota ilegível sem valor no período avisa que o DAS pode estar subestimado', async () => {
+  cfg.simples = { anexo: 'III', folhaMensal: 0, inicioAtividade: { ano: 2026, mes: 6 } };
+  semearAdn([{ chave: chave(9), xml: '<lixo/>' }]);
+  const d = await montar().calcularDas(dez);
+  expect(d.receitaMes).toBe(0);
+  expect(d.aviso).toContain('ilegível sem valor');
+});
+
 test('cálculo do DAS recusa com NFS-e pendente de reenvio', async () => {
   cfg.simples = { anexo: 'III', folhaMensal: 0 };
   fake.failNextEmit({ kind: 'transient', message: 'timeout' });
