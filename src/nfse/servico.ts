@@ -193,18 +193,15 @@ export function criarServicoNfse(deps: {
     await sincronizarAdn();
     const cnpj = apelido === undefined ? undefined : resolverCliente(config, apelido).cnpj;
     const notas = (await registro.listar(c)).filter(
-      (n) => cnpj === undefined || n.tomadorCnpj === cnpj || n.tomadorCnpj === null,
+      (n) => cnpj === undefined || doTomador(n, cnpj),
     );
     return { notas, total: somar(notas) };
   }
 
-  /** Nota ilegível não diz o tomador: conta para todos, do lado seguro. */
   async function conferirMes(c: Competencia, cnpj: string, valor: number) {
     await sincronizarAdn();
-    const existentes = (await registro.listar(c)).filter(
-      (n) => vigente(n) && (n.tomadorCnpj === cnpj || n.tomadorCnpj === null),
-    );
-    return { existentes, tributos: await percentualTributos(c, valor) };
+    const existentes = (await registro.listar(c)).filter((n) => vigente(n) && doTomador(n, cnpj));
+    return { existentes, tributos: () => percentualTributos(c, valor) };
   }
 
   function apelidoDoCnpj(cnpj: string | null): string {
@@ -339,7 +336,9 @@ export function criarServicoNfse(deps: {
   async function previa(c: Competencia, apelido?: string, valor?: number): Promise<Previa> {
     const cli = resolverCliente(config, apelido);
     const v = valor ?? cli.valorPadrao;
-    const { existentes: jaExistentes, tributos } = await conferirMes(c, cli.cnpj, v);
+    const conferido = await conferirMes(c, cli.cnpj, v);
+    const jaExistentes = conferido.existentes;
+    const tributos = await conferido.tributos();
     return {
       ambiente: config.ambiente,
       competencia: c,
@@ -378,7 +377,7 @@ export function criarServicoNfse(deps: {
       );
     }
 
-    const pTotTribSN = tributos.valor;
+    const pTotTribSN = (await tributos()).valor;
     if (percentualEsperado !== undefined && pTotTribSN !== percentualEsperado) {
       throw new Error(
         `Os tributos do Simples na nota mudaram de ${percentualEsperado}% para ${pTotTribSN}% desde a ` +
@@ -627,6 +626,10 @@ export function criarServicoNfse(deps: {
 }
 
 export type ReceitaDoMes = { competencia: Competencia; receita: number };
+
+/** Nota ilegível não diz o tomador: conta para todos, do lado seguro. */
+const doTomador = (n: NotaRegistrada, cnpj: string) =>
+  n.tomadorCnpj === cnpj || n.tomadorCnpj === null;
 
 /** Cancelada não é receita nem bloqueia a competência. */
 const vigente = (n: NotaRegistrada) => n.situacao !== 'cancelada';
