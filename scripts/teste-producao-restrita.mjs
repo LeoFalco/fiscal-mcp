@@ -2,8 +2,9 @@
 // Teste real antes do PR: emite, lista, baixa e cancela uma nota na produção restrita (sem validade
 // fiscal), com o dist/ desta pasta. Parte do config do usuário, mas grava uma cópia forçada para
 // producao-restrita: não há como este script emitir nota real. Aceita sozinho as perguntas na tela
-// e imprime cada uma. A cópia sai sem perfil do Simples, para o formulário do configurar_empresa
-// ser respondido com SIMPLES_ANEXO e SIMPLES_FOLHA; o DAS roda na demonstração do SERPRO.
+// e imprime cada uma. A cópia sai sem município e sem perfil do Simples, para refazer o onboarding:
+// o configurar_empresa consulta o CNPJ e o formulário é aceito com as sugestões dele (SIMPLES_ANEXO
+// e SIMPLES_FOLHA trocam a sugestão). O DAS roda na demonstração do SERPRO.
 // Uso: npm run build && node scripts/teste-producao-restrita.mjs [cliente]
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -16,14 +17,12 @@ import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 const origem =
   process.env.FISCAL_MCP_CONFIG ?? join(homedir(), '.config', 'fiscal-mcp', 'config.json');
 const { simples: _real, ...lido } = JSON.parse(readFileSync(origem, 'utf8'));
+const { codMunicipio: municipioReal, ...emitente } = lido.emitente;
 const config = {
   ...lido,
+  emitente,
   ambiente: 'producao-restrita',
   integraContador: { ambiente: 'demonstracao' },
-};
-const simples = {
-  anexo: process.env.SIMPLES_ANEXO ?? 'V',
-  folhaMensal: Number(process.env.SIMPLES_FOLHA ?? 0),
 };
 const cliente = process.argv[2] ?? Object.keys(config.clientes ?? {})[0];
 if (!cliente) throw new Error('O config não tem cliente: cadastre um antes.');
@@ -36,9 +35,20 @@ const c = new Client(
   { capabilities: { elicitation: {} } },
 );
 c.setRequestHandler(ElicitRequestSchema, async (req) => {
-  if (req.params.requestedSchema?.properties?.anexo) {
+  const campos = req.params.requestedSchema?.properties;
+  if (campos?.anexo) {
+    const sugerido = Object.fromEntries(
+      Object.entries(campos).flatMap(([k, v]) => (v.default === undefined ? [] : [[k, v.default]])),
+    );
+    const simples = {
+      ...sugerido,
+      ...(process.env.SIMPLES_ANEXO ? { anexo: process.env.SIMPLES_ANEXO } : {}),
+      ...(process.env.SIMPLES_FOLHA ? { folhaMensal: Number(process.env.SIMPLES_FOLHA) } : {}),
+    };
+    simples.anexo ??= 'V';
+    simples.folhaMensal ??= 0;
     console.log(
-      `>>> formulário do Simples, respondido ${JSON.stringify(simples)}:\n${req.params.message}`,
+      `>>> formulário do Simples, sugerido ${JSON.stringify(sugerido)}, respondido ${JSON.stringify(simples)}:\n${req.params.message}`,
     );
     return { action: 'accept', content: simples };
   }
@@ -67,8 +77,14 @@ async function chamar(name, args) {
   return texto;
 }
 
-const configurado = await chamar('configurar_empresa', {});
-if (!configurado.includes(`Anexo ${simples.anexo}`)) falhou = true;
+const configurado = await chamar('configurar_empresa', { emitente: { cnpj: emitente.cnpj } });
+if (
+  !configurado.includes(`município ${municipioReal}`) ||
+  !configurado.includes('Simples: Anexo')
+) {
+  console.log(`>>> esperava município ${municipioReal} e perfil do Simples gravado`);
+  falhou = true;
+}
 
 const hoje = new Date();
 const competencia = `${String(hoje.getMonth() + 1).padStart(2, '0')}/${hoje.getFullYear()}`;
