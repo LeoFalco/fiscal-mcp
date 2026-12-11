@@ -5,8 +5,8 @@ import type { Config } from './config.js';
 
 export type LeitorDeSegredo = (servico: string, conta: string) => Promise<string>;
 
-export const SERVICO_KEYCHAIN = 'fiscal-mcp';
-export const CONTA_SENHA_CERT = 'cert-password';
+const SERVICO_KEYCHAIN = 'fiscal-mcp';
+const CONTA_SENHA_CERT = 'cert-password';
 
 export const lerSegredoDoKeychain: LeitorDeSegredo = async (servico, conta) => {
   const { stdout } = await promisify(execFile)('security', [
@@ -20,7 +20,7 @@ export const lerSegredoDoKeychain: LeitorDeSegredo = async (servico, conta) => {
   return stdout.replace(/\n$/, '');
 };
 
-export const VARIAVEL_SENHA = 'FISCAL_MCP_CERT_PASSWORD';
+const VARIAVEL_SENHA = 'FISCAL_MCP_CERT_PASSWORD';
 
 export async function carregarCertificado(
   cfg: Pick<Config, 'certificado'>,

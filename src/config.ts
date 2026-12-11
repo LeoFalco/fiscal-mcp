@@ -62,7 +62,7 @@ const esquema = z
   });
 
 export type Config = z.infer<typeof esquema>;
-export type Servico = z.infer<typeof servico>;
+type Servico = z.infer<typeof servico>;
 export type ClienteNovo = z.input<typeof cliente>;
 export type ClienteResolvido = {
   apelido: string;

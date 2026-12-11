@@ -85,7 +85,7 @@ const DIA_MS = 86_400_000;
 export type ServicoNfse = ReturnType<typeof criarServicoNfse>;
 
 /** Série das DPS emitidas pela API, separada da numeração do Emissor web. */
-export const SERIE = '900';
+const SERIE = '900';
 
 export function criarServicoNfse(deps: {
   cliente: ClienteNfse;

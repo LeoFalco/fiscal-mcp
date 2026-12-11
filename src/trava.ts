@@ -36,6 +36,7 @@ export async function comTrava<T>(caminho: string, tarefa: () => Promise<T>): Pr
       if (Number.isFinite(dono) && vivo(dono)) {
         throw ocupada();
       }
+      // shortcut: duas sessões retomando a mesma trava morta no mesmo instante podem entrar juntas; trocar por trava do SO se houver muitas sessões.
       await rm(caminho, { force: true });
     }
   }

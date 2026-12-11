@@ -12,9 +12,9 @@ const DEMONSTRACAO = {
   cnpj: '00000000000100',
 };
 
-export type ValorDevido = { codigoTributo: number; valor: number };
+type ValorDevido = { codigoTributo: number; valor: number };
 
-export type DeclaracaoTransmitida = {
+type DeclaracaoTransmitida = {
   idDeclaracao: string;
   dataHoraTransmissao: string;
   valoresDevidos: ValorDevido[];
@@ -22,7 +22,7 @@ export type DeclaracaoTransmitida = {
   recibo: string | null;
 };
 
-export type DasGerado = {
+type DasGerado = {
   pdf: string;
   detalhamentoDas: {
     periodoApuracao: string;
