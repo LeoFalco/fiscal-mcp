@@ -32,6 +32,11 @@ export function dadosDaDps(
   };
 }
 
+/** Chave da nota a que um documento de evento se refere. */
+export function chaveDoEvento(xml: string): string | undefined {
+  return /<chNFSe>([^<]{50})<\/chNFSe>/.exec(xml)?.[1];
+}
+
 /** Série e nDPS da DPS embutida na nota, legível mesmo quando o resto do XML não é. */
 export function numeroDaDps(xml: string): { serie: string; nDPS: number } | undefined {
   const m = /<serie>(\d+)<\/serie>\s*<nDPS>(\d+)<\/nDPS>/.exec(xml);

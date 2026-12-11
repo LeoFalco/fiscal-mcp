@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { nomeDoPdf, parseCompetencia } from '../src/competencia.js';
+import { parseCompetencia } from '../src/competencia.js';
+import { nomeDoPdf } from '../src/nfse/servico.js';
 
 const hoje = new Date('2026-12-10T12:00:00-03:00');
 

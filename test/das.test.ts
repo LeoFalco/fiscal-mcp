@@ -2,9 +2,9 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import type { Config } from '../src/config.js';
 import { criarServicoDas } from '../src/das.js';
 import { criarIntegraContador, type DadosDeclaracao } from '../src/integra.js';
+import type { PerfilSimples } from '../src/simples.js';
 
 const nov = { mes: 11, ano: 2026 };
 
@@ -17,7 +17,7 @@ type Declaracao = {
 const idAtividade = (d: Declaracao) => d.estabelecimentos.at(0)?.atividades.at(0)?.idAtividade;
 const pdf = Buffer.from('%PDF-1.4 teste').toString('base64');
 
-function montar(perfil: Config['simples'] = { anexo: 'V', folhaMensal: 3000 }) {
+function montar(perfil: PerfilSimples = { anexo: 'V', folhaMensal: 3000 }) {
   const pasta = mkdtempSync(join(tmpdir(), 'das-'));
   const enviados: DadosDeclaracao[] = [];
   const integra = {
@@ -63,7 +63,8 @@ function montar(perfil: Config['simples'] = { anexo: 'V', folhaMensal: 3000 }) {
         receitasAnteriores: anteriores,
       }),
     },
-    config: { pastaSaida: pasta, simples: perfil } as Config,
+    perfil,
+    pastaSaida: pasta,
     integra,
   });
   return { das, enviados, pasta };

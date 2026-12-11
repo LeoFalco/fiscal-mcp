@@ -29,7 +29,7 @@ test('trava de processo vivo recusa e não roda a tarefa', async () => {
     comTrava(caminho, async () => {
       rodou = true;
     }),
-  ).rejects.toThrow(/Já há uma emissão em andamento/);
+  ).rejects.toThrow(/Outra operação fiscal está em andamento/);
   expect(rodou).toBe(false);
   expect(existsSync(caminho)).toBe(true);
 });

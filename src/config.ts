@@ -3,13 +3,16 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { escreverJsonAtomico, filaDe } from './estado.js';
+import { escreverJsonAtomico, filaDe } from './arquivos.js';
+import { ANEXOS } from './simples.js';
 
 /** O JSON não passa por shell, então ~ chegaria literal e viraria uma pasta chamada "~". */
 const caminho = z
   .string()
   .min(1)
   .transform((p) => (/^~($|[\\/])/.test(p) ? join(homedir(), p.slice(1)) : p));
+
+export const AMBIENTES = ['producao', 'producao-restrita'] as const;
 
 const cnpj = z.string().regex(/^\d{14}$/, 'CNPJ com 14 dígitos, sem pontuação');
 
@@ -27,7 +30,7 @@ const cliente = z.object({
 });
 
 const simples = z.object({
-  anexo: z.enum(['III', 'V']),
+  anexo: z.enum(ANEXOS),
   folhaMensal: z.number().min(0).default(0),
   inicioAtividade: z
     .string()
@@ -39,7 +42,7 @@ const simples = z.object({
 const esquema = z
   .object({
     certificado: caminho,
-    ambiente: z.enum(['producao', 'producao-restrita']).default('producao'),
+    ambiente: z.enum(AMBIENTES).default('producao'),
     pastaSaida: caminho,
     pastaEstado: caminho.default(join(homedir(), '.local', 'share', 'fiscal-mcp')),
     emitente: z.object({
@@ -74,9 +77,18 @@ export type ClienteResolvido = {
 
 export const CAMINHO_PADRAO = join(homedir(), '.config', 'fiscal-mcp', 'config.json');
 
-export function carregarConfig(
-  caminho: string = process.env.FISCAL_MCP_CONFIG ?? CAMINHO_PADRAO,
-): Config {
+/** Erro de validação do config; campos são os caminhos dos campos recusados, como simples ou emitente.cnpj. */
+export class ConfigInvalida extends Error {
+  constructor(
+    caminho: string,
+    readonly campos: string[],
+    detalhes: string,
+  ) {
+    super(`Configuração inválida em ${caminho}: ${detalhes}`);
+  }
+}
+
+export function carregarConfig(caminho: string): Config {
   let bruto: unknown;
   try {
     bruto = JSON.parse(readFileSync(caminho, 'utf8'));
@@ -91,9 +103,13 @@ export function carregarConfig(
   return validarConfig(bruto, caminho);
 }
 
-export type CamposEmpresa = Partial<z.input<typeof esquema>>;
-
-const ANINHADOS = ['emitente', 'servico', 'simples', 'integraContador'] as const;
+type EntradaConfig = z.input<typeof esquema>;
+/** Campos a gravar; objetos aninhados mesclam campo a campo, então também são parciais. */
+export type CamposEmpresa = {
+  [K in keyof EntradaConfig]?: EntradaConfig[K] extends Record<string, unknown> | undefined
+    ? Partial<EntradaConfig[K]>
+    : EntradaConfig[K];
+};
 
 /**
  * Cria ou atualiza o config com os campos dados; os objetos aninhados mesclam campo a campo e
@@ -114,10 +130,9 @@ export function configurarEmpresa(caminho: string, campos: CamposEmpresa): Promi
     }
     const { clientes: _ignorado, ...resto } = campos;
     const atualizado: Record<string, unknown> = { ...bruto, ...resto };
-    for (const k of ANINHADOS) {
+    for (const [k, novo] of Object.entries(resto)) {
       const antes = bruto[k];
-      const novo = resto[k];
-      if (novo && antes && typeof antes === 'object') atualizado[k] = { ...antes, ...novo };
+      if (eObjeto(novo) && eObjeto(antes)) atualizado[k] = { ...antes, ...novo };
     }
     const valido = validarConfig(atualizado, caminho);
     await escreverJsonAtomico(caminho, atualizado);
@@ -125,17 +140,18 @@ export function configurarEmpresa(caminho: string, campos: CamposEmpresa): Promi
   });
 }
 
+const eObjeto = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
 function validarConfig(bruto: unknown, caminho: string): Config {
-  if (bruto && typeof bruto === 'object' && 'certificadoPfx' in bruto) {
-    throw new Error(
-      `A configuração em ${caminho} está no formato antigo. Troque certificadoPfx por certificado ` +
-        'e informe emitente, servico, percentualTributosSN e clientes (veja o exemplo no README).',
-    );
-  }
   const r = esquema.safeParse(bruto);
   if (!r.success) {
-    const campos = r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-    throw new Error(`Configuração inválida em ${caminho}: ${campos}`);
+    const { issues } = r.error;
+    throw new ConfigInvalida(
+      caminho,
+      issues.map((i) => i.path.join('.')),
+      issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+    );
   }
   const porCnpj = new Map<string, string>();
   for (const [apelido, c] of Object.entries(r.data.clientes)) {
@@ -162,13 +178,9 @@ function validarConfig(bruto: unknown, caminho: string): Config {
   };
 }
 
-/**
- * Grava um cliente novo no arquivo de config e no config já carregado. Valida o arquivo inteiro
- * antes de gravar, com as mesmas regras da subida (apelido, CNPJ repetido).
- */
-export async function adicionarCliente(
+/** Grava um cliente novo no config; valida o arquivo inteiro com as regras da subida. */
+export function adicionarCliente(
   caminho: string,
-  cfg: Config,
   apelido: string,
   novo: ClienteNovo,
 ): Promise<void> {
@@ -180,10 +192,8 @@ export async function adicionarCliente(
       throw new Error(`O cliente "${apelido}" já está no config.`);
     }
     const atualizado = { ...bruto, clientes: { ...bruto.clientes, [apelido]: novo } };
-    const valido = validarConfig(atualizado, caminho);
+    validarConfig(atualizado, caminho);
     await escreverJsonAtomico(caminho, atualizado);
-    const cliente = valido.clientes[apelido];
-    if (cliente) cfg.clientes[apelido] = cliente;
   });
 }
 

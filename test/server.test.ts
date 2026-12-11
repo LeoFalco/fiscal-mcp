@@ -6,11 +6,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { NfseClientFake } from 'open-nfse/testing';
 import { beforeEach, expect, test } from 'vitest';
-import type { Config } from '../src/config.js';
+import { type Config, configurarEmpresa } from '../src/config.js';
 import type { ServicoDas } from '../src/das.js';
 import { criarContadorEmArquivo, criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
-import { criarServicoNfse, type ServicoNfse } from '../src/nfse/servico.js';
-import { criarServidor } from '../src/server.js';
+import { criarServicoNfse } from '../src/nfse/servico.js';
+import { avisoDeValidade } from '../src/segredos.js';
+import { type Configuracao, criarServidor, type Servicos } from '../src/server.js';
 
 let cliente: Client;
 let fake: NfseClientFake<'nt009'>;
@@ -56,22 +57,49 @@ beforeEach(async () => {
     ambiente: 'producao-restrita',
   };
   fake = new NfseClientFake({ layout: 'nt009' });
-  const agora = () => new Date('2026-12-10T15:00:00-03:00');
   const servico = criarServicoNfse({
     cliente: fake,
     config: cfg,
     registro: criarRegistro(cfg.pastaEstado),
     retryStore: criarRetryStoreEmArquivo(cfg.pastaEstado),
     dpsCounter: criarContadorEmArquivo(cfg.pastaEstado),
-    agora,
-    validadeCertificado: async () => validade,
-    caminhoConfig: join(pasta, 'config.json'),
+    agora: HOJE,
   });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await criarServidor(servico, agora).connect(a);
-  cliente = clienteMcp();
-  await cliente.connect(b);
+  cliente = await conectar({
+    ...servico,
+    avisoCertificado: async () => avisoDeValidade(validade, HOJE()),
+  });
 });
+
+const HOJE = () => new Date('2026-12-10T15:00:00-03:00');
+
+const semConfig: Configuracao = {
+  configurarEmpresa: async () => {
+    throw new Error('config fora deste teste');
+  },
+  cadastrarCliente: async () => {
+    throw new Error('config fora deste teste');
+  },
+};
+
+/** Servidor ligado a um cliente MCP novo; servicos parciais viram o tipo inteiro. */
+async function conectar(
+  servicos: Partial<Servicos> | (() => Partial<Servicos>),
+  opcoes: Partial<Parameters<typeof criarServidor>[0]> & { responde?: boolean } = {},
+): Promise<Client> {
+  const { responde = true, ...resto } = opcoes;
+  const obter = typeof servicos === 'function' ? servicos : () => servicos;
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await criarServidor({
+    servicos: () => ({ avisoCertificado: async () => undefined, ...obter() }) as Servicos,
+    configuracao: semConfig,
+    agora: HOJE,
+    ...resto,
+  }).connect(a);
+  const c = clienteMcp(responde);
+  await c.connect(b);
+  return c;
+}
 
 async function texto(nome: string, args: Record<string, unknown>) {
   const r = await cliente.callTool({ name: nome, arguments: args });
@@ -86,6 +114,7 @@ test('lista as ferramentas', async () => {
     'cadastrar_cliente',
     'calcular_das',
     'cancelar_nfse',
+    'configurar_empresa',
     'declarar_simples',
     'emitir_nfse',
     'gerar_das',
@@ -125,11 +154,7 @@ test('listar depois de emitir', async () => {
 });
 
 test('nota emitida sem PDF mostra o aviso', async () => {
-  const { writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const bloqueio = join(mkdtempSync(join(tmpdir(), 'blq-')), 'arquivo');
-  writeFileSync(bloqueio, 'x');
-  const servico = {
+  const c = await conectar({
     previa: async () => ({
       ambiente: 'producao' as const,
       competencia: { mes: 12, ano: 2026 },
@@ -147,17 +172,11 @@ test('nota emitida sem PDF mostra o aviso', async () => {
       pdfPath: null,
       aviso: 'A nota foi autorizada, mas não consegui gravar o XML ou o PDF: EACCES',
     }),
-    nomeDoTomador: (cnpj: string | null) => cnpj ?? '',
-  } as unknown as ServicoNfse;
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await criarServidor(servico, () => new Date('2026-12-10T15:00:00-03:00')).connect(a);
-  const c = clienteMcp();
-  await c.connect(b);
+  });
   const r = await c.callTool({ name: 'emitir_nfse', arguments: { confirmar: true } });
   const t = (r.content as { text: string }[]).map((x) => x.text).join('\n');
   expect(t).toContain('CHAVE1');
   expect(t).toContain('não consegui gravar');
-  expect(bloqueio).toBeTruthy();
 });
 
 test('erro de cliente lista os apelidos', async () => {
@@ -212,8 +231,7 @@ test('usuário recusando a pergunta não emite', async () => {
 });
 
 test('cliente sem suporte à pergunta não emite', async () => {
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  const servico = {
+  const servicos = {
     previa: async () => {
       throw new Error('não deveria chegar aqui');
     },
@@ -221,11 +239,8 @@ test('cliente sem suporte à pergunta não emite', async () => {
     emitir: async () => {
       throw new Error('emitiu sem confirmação');
     },
-    nomeDoTomador: (cnpj: string | null) => cnpj ?? '',
-  } as unknown as ServicoNfse;
-  await criarServidor(servico).connect(a);
-  const c = clienteMcp(false);
-  await c.connect(b);
+  };
+  const c = await conectar(servicos, { responde: false });
   const r = await c.callTool({ name: 'emitir_nfse', arguments: { confirmar: true } });
   const t = (r.content as { text: string }[]).map((x) => x.text).join('\n');
   expect(r.isError).toBe(true);
@@ -325,26 +340,25 @@ test('a prévia mostra o percentual de tributos do Simples', async () => {
 });
 
 test('sem config, as ferramentas pedem o configurar_empresa; configurado, funcionam', async () => {
-  const { configurarEmpresa } = await import('../src/config.js');
   const caminho = join(pasta, 'novo', 'config.json');
-  let montado: ServicoNfse | undefined;
-  const obter = () => {
-    if (!montado)
-      throw new Error('Ainda não há configuração. Configure pela ferramenta configurar_empresa.');
-    return montado;
-  };
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await criarServidor(
-    obter,
-    () => new Date('2026-12-10T15:00:00-03:00'),
-    async (campos) => {
-      const cfg = await configurarEmpresa(caminho, campos);
-      montado = { avisoCertificado: async () => undefined } as unknown as ServicoNfse;
-      return cfg;
+  let montado = false;
+  const c = await conectar(
+    () => {
+      if (!montado)
+        throw new Error('Ainda não há configuração. Configure pela ferramenta configurar_empresa.');
+      return {};
     },
-  ).connect(a);
-  const c = clienteMcp();
-  await c.connect(b);
+    {
+      configuracao: {
+        ...semConfig,
+        configurarEmpresa: async (campos) => {
+          const cfg = await configurarEmpresa(caminho, campos);
+          montado = true;
+          return cfg;
+        },
+      },
+    },
+  );
   const chamar = async (name: string, args: Record<string, unknown>) => {
     const r = await c.callTool({ name, arguments: args });
     return { erro: r.isError === true, texto: (r.content as { text: string }[])[0]?.text ?? '' };
@@ -375,28 +389,27 @@ test('sem config, as ferramentas pedem o configurar_empresa; configurado, funcio
 });
 
 test('configurar_empresa sem perfil do Simples pede anexo e folha num formulário na tela', async () => {
-  const { configurarEmpresa } = await import('../src/config.js');
   const caminho = join(pasta, 'form', 'config.json');
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await criarServidor(
-    () =>
-      ({
-        avisoCertificado: async () => undefined,
-        faturamento: async () => ({
-          meses: [{ total: 10_000 }, { total: 0 }, { total: 14_000 }],
-        }),
-      }) as unknown as ServicoNfse,
-    () => new Date('2026-12-10T15:00:00-03:00'),
-    (campos) => configurarEmpresa(caminho, campos),
-    async () => ({
-      razaoSocial: 'EMPRESA TESTE LTDA',
-      codMunicipio: '3550308',
-      cnae: '6201501',
-      anexo: 'V',
-    }),
-  ).connect(a);
-  const c = clienteMcp();
-  await c.connect(b);
+  const c = await conectar(
+    {
+      faturamento: async () =>
+        ({ meses: [{ total: 10_000 }, { total: 0 }, { total: 14_000 }] }) as Awaited<
+          ReturnType<Servicos['faturamento']>
+        >,
+    },
+    {
+      configuracao: {
+        ...semConfig,
+        configurarEmpresa: (campos) => configurarEmpresa(caminho, campos),
+      },
+      consultarCnpj: async () => ({
+        razaoSocial: 'EMPRESA TESTE LTDA',
+        codMunicipio: '3550308',
+        cnae: '6201501',
+        anexo: 'V',
+      }),
+    },
+  );
   const chamar = async (args: Record<string, unknown>) => {
     const r = await c.callTool({ name: 'configurar_empresa', arguments: args });
     return { erro: r.isError === true, texto: (r.content as { text: string }[])[0]?.text ?? '' };
@@ -440,10 +453,6 @@ test('configurar_empresa sem perfil do Simples pede anexo e folha num formulári
   expect(lido().simples).toEqual({ anexo: 'V', folhaMensal: 4500 });
 });
 
-function servidorComDas(das: Partial<ServicoDas>) {
-  return { avisoCertificado: async () => undefined, das } as unknown as ServicoNfse;
-}
-
 const previaDas = {
   ambiente: 'demonstracao' as const,
   calculo: { receitaMes: 10_000, valor: 600, anexo: 'III', aliquotaEfetiva: 0.06 },
@@ -466,10 +475,7 @@ test('declarar_simples: sem confirmar só simula; com aceite transmite os valore
       };
     },
   } as unknown as ServicoDas;
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await criarServidor(servidorComDas(das), () => new Date('2026-12-10T15:00:00-03:00')).connect(a);
-  const c = clienteMcp();
-  await c.connect(b);
+  const c = await conectar({ das });
   const chamar = async (args: Record<string, unknown>) =>
     (
       (await c.callTool({ name: 'declarar_simples', arguments: args })).content as {
