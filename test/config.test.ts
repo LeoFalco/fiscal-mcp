@@ -67,6 +67,14 @@ test('resolverCliente: único cliente dispensa o apelido; vários exigem', () =>
   expect(() => resolverCliente(dois, 'zeta')).toThrow('acme, beta');
 });
 
+test('resolverCliente: apelido herdado de Object.prototype não resolve', () => {
+  const cfg = carregarConfig(arquivo(minimo));
+  expect(() => resolverCliente(cfg, 'constructor')).toThrow(
+    'Cliente "constructor" não está no config.',
+  );
+  expect(() => resolverCliente(cfg, 'toString')).toThrow('não está no config');
+});
+
 test('resolverCliente: serviço do cliente vence o geral', () => {
   const cfg = carregarConfig(arquivo(minimo));
   expect(resolverCliente(cfg, 'acme').servico).toEqual(servico);
