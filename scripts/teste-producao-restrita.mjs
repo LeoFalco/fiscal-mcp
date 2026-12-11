@@ -2,7 +2,9 @@
 // Teste real antes do PR: emite, lista, baixa e cancela uma nota na produção restrita (sem validade
 // fiscal), com o dist/ desta pasta. Parte do config do usuário, mas grava uma cópia forçada para
 // producao-restrita: não há como este script emitir nota real. Aceita sozinho as perguntas na tela
-// e imprime cada uma. Uso: npm run build && node scripts/teste-producao-restrita.mjs [cliente]
+// e imprime cada uma. A cópia sai sem perfil do Simples, para o formulário do configurar_empresa
+// ser respondido com SIMPLES_ANEXO e SIMPLES_FOLHA; o DAS roda na demonstração do SERPRO.
+// Uso: npm run build && node scripts/teste-producao-restrita.mjs [cliente]
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +15,16 @@ import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 const origem =
   process.env.FISCAL_MCP_CONFIG ?? join(homedir(), '.config', 'fiscal-mcp', 'config.json');
-const config = { ...JSON.parse(readFileSync(origem, 'utf8')), ambiente: 'producao-restrita' };
+const { simples: _real, ...lido } = JSON.parse(readFileSync(origem, 'utf8'));
+const config = {
+  ...lido,
+  ambiente: 'producao-restrita',
+  integraContador: { ambiente: 'demonstracao' },
+};
+const simples = {
+  anexo: process.env.SIMPLES_ANEXO ?? 'V',
+  folhaMensal: Number(process.env.SIMPLES_FOLHA ?? 0),
+};
 const cliente = process.argv[2] ?? Object.keys(config.clientes ?? {})[0];
 if (!cliente) throw new Error('O config não tem cliente: cadastre um antes.');
 const copia = join(mkdtempSync(join(tmpdir(), 'fiscal-mcp-restrita-')), 'config.json');
@@ -25,7 +36,14 @@ const c = new Client(
   { capabilities: { elicitation: {} } },
 );
 c.setRequestHandler(ElicitRequestSchema, async (req) => {
-  if (!req.params.message.includes('Produção restrita')) {
+  if (req.params.requestedSchema?.properties?.anexo) {
+    console.log(
+      `>>> formulário do Simples, respondido ${JSON.stringify(simples)}:\n${req.params.message}`,
+    );
+    return { action: 'accept', content: simples };
+  }
+  const { message } = req.params;
+  if (!message.includes('Produção restrita') && !message.includes('demonstração do SERPRO')) {
     console.log(`>>> RECUSADA (não é produção restrita):\n${req.params.message}`);
     return { action: 'decline' };
   }
@@ -48,6 +66,9 @@ async function chamar(name, args) {
   if (r.isError) falhou = true;
   return texto;
 }
+
+const configurado = await chamar('configurar_empresa', {});
+if (!configurado.includes(`Anexo ${simples.anexo}`)) falhou = true;
 
 const hoje = new Date();
 const competencia = `${String(hoje.getMonth() + 1).padStart(2, '0')}/${hoje.getFullYear()}`;
@@ -72,8 +93,16 @@ if (chave) {
 } else {
   falhou = true;
 }
+const anterior = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1);
+const mesDas = `${String(anterior.getMonth() + 1).padStart(2, '0')}/${anterior.getFullYear()}`;
+await chamar('calcular_das', { competencia: mesDas });
+await chamar('declarar_simples', { competencia: mesDas });
+await chamar('declarar_simples', { competencia: mesDas, confirmar: true });
+await chamar('gerar_das', { competencia: mesDas });
 await c.close();
 console.log(
-  falhou ? '\nFALHOU' : '\nOK: emitida, listada, baixada e cancelada na produção restrita.',
+  falhou
+    ? '\nFALHOU'
+    : '\nOK: Simples pelo formulário; nota emitida, listada, baixada e cancelada na produção restrita; DAS calculado, declarado e gerado na demonstração.',
 );
 process.exit(falhou ? 1 : 0);
