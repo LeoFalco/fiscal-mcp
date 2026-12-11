@@ -12,6 +12,10 @@ const caminho = z
   .min(1)
   .transform((p) => (/^~($|[\\/])/.test(p) ? join(homedir(), p.slice(1)) : p));
 
+// O apelido entra no nome do PDF: barra criaria subpasta e : ? | falham no Windows.
+export const APELIDO = /^[\w-]+$/;
+export const REGRA_APELIDO = 'só letras, números, hífen e sublinhado';
+
 export const AMBIENTES = ['producao', 'producao-restrita'] as const;
 
 const cnpj = z.string().regex(/^\d{14}$/, 'CNPJ com 14 dígitos, sem pontuação');
@@ -155,11 +159,8 @@ function validarConfig(bruto: unknown, caminho: string): Config {
   }
   const porCnpj = new Map<string, string>();
   for (const [apelido, c] of Object.entries(r.data.clientes)) {
-    if (!/^[\w-]+$/.test(apelido)) {
-      // O apelido entra no nome do PDF: barra criaria subpasta e : ? | falham no Windows.
-      throw new Error(
-        `O apelido "${apelido}" em ${caminho} só pode ter letras, números, hífen e sublinhado.`,
-      );
+    if (!APELIDO.test(apelido)) {
+      throw new Error(`O apelido "${apelido}" em ${caminho}: ${REGRA_APELIDO}.`);
     }
     const outro = porCnpj.get(c.cnpj);
     if (outro) {

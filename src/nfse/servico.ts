@@ -22,6 +22,7 @@ import {
   type Competencia,
   competenciaDeData,
   formatarCompetencia,
+  indiceMes,
   mesesAnteriores,
   mesmaCompetencia,
 } from '../competencia.js';
@@ -205,7 +206,7 @@ export function criarServicoNfse(deps: {
   async function conferirMes(c: Competencia, cnpj: string, valor: number) {
     await sincronizarAdn();
     const existentes = (await registro.listar(c)).filter(
-      (n) => n.situacao !== 'cancelada' && (n.tomadorCnpj === cnpj || n.tomadorCnpj === null),
+      (n) => vigente(n) && (n.tomadorCnpj === cnpj || n.tomadorCnpj === null),
     );
     return { existentes, tributos: await percentualTributos(c, valor) };
   }
@@ -524,34 +525,35 @@ export function criarServicoNfse(deps: {
   }
 
   /**
-   * Receita de cada um dos 12 meses antes de c, do mais antigo ao mais recente, e a do próprio c;
-   * se o histórico pode estar incompleto e se há nota ilegível sem valor nesses 13 meses.
+   * Receita dos 12 meses antes de c, do mais antigo ao mais recente, e a do próprio c; as notas
+   * ilegíveis vigentes dessa janela de 13 meses; e se o histórico pode estar incompleto.
    */
   async function receitas(c: Competencia) {
     const todas = await registro.todas();
-    const validas = todas.filter((n) => n.situacao !== 'cancelada');
+    const vigentes = todas.filter(vigente);
     const doMes = (m: Competencia) =>
-      somar(validas.filter((n) => mesmaCompetencia(n.competencia, m)));
-    const meses = mesesAnteriores(c);
-    const indice = (m: Competencia) => m.ano * 12 + m.mes;
-    const inicioJanela = indice(meses[0] ?? c);
+      somar(vigentes.filter((n) => mesmaCompetencia(n.competencia, m)));
+    const meses: ReceitaDoMes[] = mesesAnteriores(c).map((m) => ({
+      competencia: m,
+      receita: doMes(m),
+    }));
+    const inicioJanela = indiceMes(meses[0]?.competencia ?? c);
     // Sem nota no primeiro mês da janela ou antes, meses sem nota podem ser só falta de histórico.
-    const incompleto = !todas.some((n) => indice(n.competencia) <= inicioJanela);
-    const ilegivelSemValor = validas.some(
+    const incompleto = !todas.some((n) => indiceMes(n.competencia) <= inicioJanela);
+    const ilegiveis = vigentes.filter(
       (n) =>
         n.situacao === 'autorizada-ilegivel' &&
-        n.valor === 0 &&
-        indice(n.competencia) >= inicioJanela &&
-        indice(n.competencia) <= indice(c),
+        indiceMes(n.competencia) >= inicioJanela &&
+        indiceMes(n.competencia) <= indiceMes(c),
     );
-    return { anteriores: meses.map(doMes), mes: doMes(c), incompleto, ilegivelSemValor };
+    return { meses, mes: doMes(c), vigentes, incompleto, ilegiveis };
   }
 
   /** DAS estimado de c pelo perfil do Simples; extra soma à receita do mês uma nota ainda não emitida. */
   async function calcularDasDoMes(
     c: Competencia,
     extra = 0,
-  ): Promise<CalculoDas & { receitaMes: number; receitasAnteriores: number[]; aviso?: string }> {
+  ): Promise<CalculoDas & { receitaMes: number; meses: ReceitaDoMes[]; aviso?: string }> {
     if (!config.simples) {
       throw new Error(
         'Falta o perfil do Simples no config (anexo e folha). Configure com configurar_empresa.',
@@ -564,7 +566,7 @@ export function criarServicoNfse(deps: {
         ? 'Não há nota de 12 meses atrás no registro: o RBT12 pode estar subestimado. Se a ' +
           'empresa tem menos de 1 ano, informe simples.inicioAtividade no config.'
         : '',
-      r.ilegivelSemValor
+      r.ilegiveis.some((n) => n.valor === 0)
         ? 'Há NFS-e ilegível sem valor no período: a receita e o DAS podem estar subestimados. ' +
           'Confira no portal.'
         : '',
@@ -573,11 +575,11 @@ export function criarServicoNfse(deps: {
       ...calcularDas({
         pa: c,
         receitaMes,
-        receitasAnteriores: r.anteriores,
+        receitasAnteriores: r.meses.map((m) => m.receita),
         perfil: config.simples,
       }),
       receitaMes,
-      receitasAnteriores: r.anteriores,
+      meses: r.meses,
       ...(avisos.length ? { aviso: avisos.join(' ') } : {}),
     };
   }
@@ -598,29 +600,25 @@ export function criarServicoNfse(deps: {
 
   async function faturamento(c: Competencia) {
     await sincronizarAdn();
-    const validas = (await registro.todas()).filter((n) => n.situacao !== 'cancelada');
     const r = await receitas(c);
-    const meses = mesesAnteriores(c).map((competencia, i) => ({
-      competencia,
-      total: r.anteriores[i] ?? 0,
-    }));
-    const naJanela = (n: NotaRegistrada) =>
-      meses.some((m) => mesmaCompetencia(m.competencia, n.competencia));
+    const anteriores = r.meses.map((m) => m.receita);
     // O mesmo RBT12 do DAS; antes do início de atividade, a soma simples.
     const rbt12 =
       (config.simples
         ? calcularRbt12({
             pa: c,
             receitaMes: r.mes,
-            receitasAnteriores: r.anteriores,
+            receitasAnteriores: anteriores,
             inicioAtividade: config.simples.inicioAtividade,
           })
-        : undefined) ?? meses.reduce((s, m) => s + m.total, 0);
+        : undefined) ?? anteriores.reduce((s, v) => s + v, 0);
     return {
-      meses,
+      meses: r.meses,
       rbt12,
-      ilegiveis: validas.filter((n) => n.situacao === 'autorizada-ilegivel' && naJanela(n)).length,
-      ano: somar(validas.filter((n) => n.competencia.ano === c.ano && n.competencia.mes <= c.mes)),
+      ilegiveis: r.ilegiveis.filter((n) => !mesmaCompetencia(n.competencia, c)).length,
+      ano: somar(
+        r.vigentes.filter((n) => n.competencia.ano === c.ano && n.competencia.mes <= c.mes),
+      ),
     };
   }
 
@@ -644,9 +642,13 @@ export function criarServicoNfse(deps: {
   };
 }
 
-/** Cancelada não é receita. */
+export type ReceitaDoMes = { competencia: Competencia; receita: number };
+
+/** Cancelada não é receita nem bloqueia a competência. */
+const vigente = (n: NotaRegistrada) => n.situacao !== 'cancelada';
+
 function somar(notas: NotaRegistrada[]): number {
-  return notas.reduce((s, n) => s + (n.situacao === 'cancelada' ? 0 : n.valor), 0);
+  return notas.filter(vigente).reduce((s, n) => s + n.valor, 0);
 }
 
 const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];

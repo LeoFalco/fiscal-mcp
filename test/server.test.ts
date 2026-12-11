@@ -393,7 +393,7 @@ test('configurar_empresa sem perfil do Simples pede anexo e folha num formulári
   const c = await conectar(
     {
       faturamento: async () =>
-        ({ meses: [{ total: 10_000 }, { total: 0 }, { total: 14_000 }] }) as Awaited<
+        ({ meses: [{ receita: 10_000 }, { receita: 0 }, { receita: 14_000 }] }) as Awaited<
           ReturnType<Servicos['faturamento']>
         >,
     },

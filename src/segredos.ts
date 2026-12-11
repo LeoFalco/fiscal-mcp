@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import type { Config } from './config.js';
 
 export type LeitorDeSegredo = (servico: string, conta: string) => Promise<string>;
 
@@ -46,7 +45,7 @@ export function avisoDeValidade(validade: Date, agora: Date): string | undefined
 }
 
 export async function carregarCertificado(
-  cfg: Pick<Config, 'certificado'>,
+  cfg: { certificado: string },
   ler: LeitorDeSegredo,
   ambiente: NodeJS.ProcessEnv = process.env,
   plataforma: NodeJS.Platform = process.platform,

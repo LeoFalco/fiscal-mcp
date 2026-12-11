@@ -1,7 +1,14 @@
+import './fuso.js';
+
 export type Competencia = { mes: number; ano: number };
 
 export function competenciaDeData(d: Date): Competencia {
   return { mes: d.getMonth() + 1, ano: d.getFullYear() };
+}
+
+/** Meses desde o ano zero: compara e subtrai competências. */
+export function indiceMes(c: Competencia): number {
+  return c.ano * 12 + c.mes;
 }
 
 export function parseCompetencia(texto: string, hoje: Date): Competencia {
@@ -11,8 +18,7 @@ export function parseCompetencia(texto: string, hoje: Date): Competencia {
   if (!m || mes < 1 || mes > 12) {
     throw new Error(`Competência inválida: "${texto}". Use MM/AAAA, por exemplo 12/2026.`);
   }
-  const atual = competenciaDeData(hoje);
-  if (ano * 12 + mes > atual.ano * 12 + atual.mes) {
+  if (indiceMes({ mes, ano }) > indiceMes(competenciaDeData(hoje))) {
     throw new Error(`Competência futura: ${texto}. Use no máximo o mês atual.`);
   }
   return { mes, ano };

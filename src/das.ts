@@ -1,7 +1,7 @@
 import { caminhoLivre, gravar } from './arquivos.js';
-import { aaaamm, type Competencia, mesesAnteriores } from './competencia.js';
+import { aaaamm, type Competencia, indiceMes } from './competencia.js';
 import type { IntegraContador } from './integra.js';
-import type { ServicoNfse } from './nfse/servico.js';
+import type { ReceitaDoMes, ServicoNfse } from './nfse/servico.js';
 import type { PerfilSimples } from './simples.js';
 
 /** idAtividade do PGDAS-D: serviços sem retenção de ISS, ISS devido ao próprio município. */
@@ -17,12 +17,12 @@ export function criarServicoDas(deps: {
 }) {
   const { nfse, perfil, pastaSaida, integra } = deps;
 
-  function corpo(c: Competencia, receitaMes: number, anteriores: number[]) {
+  function corpo(c: Competencia, receitaMes: number, anteriores: ReceitaDoMes[]) {
     const inicio = perfil.inicioAtividade;
     // Meses antes do início de atividade não existem para o PGDAS-D.
-    const meses = mesesAnteriores(c)
-      .map((m, i) => ({ pa: Number(aaaamm(m)), receita: anteriores[i] ?? 0 }))
-      .filter((m) => !inicio || m.pa >= Number(aaaamm(inicio)));
+    const meses = anteriores
+      .filter((m) => !inicio || indiceMes(m.competencia) >= indiceMes(inicio))
+      .map((m) => ({ pa: Number(aaaamm(m.competencia)), receita: m.receita }));
     return {
       pa: Number(aaaamm(c)),
       declaracao: {
@@ -63,7 +63,7 @@ export function criarServicoDas(deps: {
   /** Cálculo local e simulação no SERPRO (indicadorTransmissao false): nada é transmitido. */
   async function previa(c: Competencia) {
     const calculo = await nfse.calcularDas(c);
-    const dados = corpo(c, calculo.receitaMes, calculo.receitasAnteriores);
+    const dados = corpo(c, calculo.receitaMes, calculo.meses);
     const { declaracao } = await integra.declarar({
       ...dados,
       indicadorTransmissao: false,
@@ -71,7 +71,6 @@ export function criarServicoDas(deps: {
     });
     const valoresDevidos = declaracao.valoresDevidos ?? [];
     return {
-      ambiente: integra.ambiente,
       competencia: c,
       calculo,
       dados,
