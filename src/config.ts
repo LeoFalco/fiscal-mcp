@@ -14,7 +14,7 @@ const caminho = z
 
 // O apelido entra no nome do PDF: barra criaria subpasta e : ? | falham no Windows.
 export const APELIDO = /^[\w-]+$/;
-export const REGRA_APELIDO = 'só letras, números, hífen e sublinhado';
+export const REGRA_APELIDO = 'use só letras, números, hífen e sublinhado';
 
 export const AMBIENTES = ['producao', 'producao-restrita'] as const;
 
@@ -153,7 +153,7 @@ function validarConfig(bruto: unknown, caminho: string): Config {
   const porCnpj = new Map<string, string>();
   for (const [apelido, c] of Object.entries(r.data.clientes)) {
     if (!APELIDO.test(apelido)) {
-      throw new Error(`O apelido "${apelido}" em ${caminho}: ${REGRA_APELIDO}.`);
+      throw new Error(`Apelido "${apelido}" inválido em ${caminho}: ${REGRA_APELIDO}.`);
     }
     const outro = porCnpj.get(c.cnpj);
     if (outro) {
