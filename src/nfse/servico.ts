@@ -522,8 +522,10 @@ export function criarServicoNfse(deps: {
     return { pdfPath, nota };
   }
 
-  /** Receita dos 12 meses antes de c (RBT12, base da alíquota do DAS) e do ano até c. */
-  /** Receita de cada um dos 12 meses antes de c, do mais antigo ao mais recente, e a do próprio c. */
+  /**
+   * Receita de cada um dos 12 meses antes de c, do mais antigo ao mais recente, e a do próprio c;
+   * se o histórico pode estar incompleto e se há nota ilegível sem valor nesses 13 meses.
+   */
   async function receitas(c: Competencia) {
     const todas = await registro.todas();
     const validas = todas.filter((n) => n.situacao !== 'cancelada');
@@ -534,7 +536,14 @@ export function criarServicoNfse(deps: {
     const inicioJanela = indice(meses[0] ?? c);
     // Sem nota no primeiro mês da janela ou antes, meses sem nota podem ser só falta de histórico.
     const incompleto = !todas.some((n) => indice(n.competencia) <= inicioJanela);
-    return { anteriores: meses.map(doMes), mes: doMes(c), incompleto };
+    const ilegivelSemValor = validas.some(
+      (n) =>
+        n.situacao === 'autorizada-ilegivel' &&
+        n.valor === 0 &&
+        indice(n.competencia) >= inicioJanela &&
+        indice(n.competencia) <= indice(c),
+    );
+    return { anteriores: meses.map(doMes), mes: doMes(c), incompleto, ilegivelSemValor };
   }
 
   /** DAS estimado de c pelo perfil do Simples; extra soma à receita do mês uma nota ainda não emitida. */
@@ -549,6 +558,16 @@ export function criarServicoNfse(deps: {
     }
     const r = await receitas(c);
     const receitaMes = r.mes + extra;
+    const avisos = [
+      r.incompleto && !config.simples.inicioAtividade
+        ? 'Não há nota de 12 meses atrás no registro: o RBT12 pode estar subestimado. Se a ' +
+          'empresa tem menos de 1 ano, informe simples.inicioAtividade no config.'
+        : '',
+      r.ilegivelSemValor
+        ? 'Há NFS-e ilegível sem valor no período: a receita e o DAS podem estar subestimados. ' +
+          'Confira no portal.'
+        : '',
+    ].filter(Boolean);
     return {
       ...calcularDas({
         pa: c,
@@ -558,13 +577,7 @@ export function criarServicoNfse(deps: {
       }),
       receitaMes,
       receitasAnteriores: r.anteriores,
-      ...(r.incompleto && !config.simples.inicioAtividade
-        ? {
-            aviso:
-              'Não há nota de 12 meses atrás no registro: o RBT12 pode estar subestimado. Se a ' +
-              'empresa tem menos de 1 ano, informe simples.inicioAtividade no config.',
-          }
-        : {}),
+      ...(avisos.length ? { aviso: avisos.join(' ') } : {}),
     };
   }
 
