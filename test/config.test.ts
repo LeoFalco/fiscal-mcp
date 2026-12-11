@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { carregarConfig, resolverCliente } from '../src/config.js';
+import { adicionarCliente, carregarConfig, resolverCliente } from '../src/config.js';
 
 function arquivo(conteudo: unknown): string {
   const caminho = join(mkdtempSync(join(tmpdir(), 'cfg-')), 'config.json');
@@ -126,4 +126,14 @@ test('~ no início dos caminhos vira a pasta pessoal', async () => {
     join(homedir(), 'notas'),
     homedir(),
   ]);
+});
+
+test('cadastrar dois clientes em paralelo grava os dois no arquivo', async () => {
+  const caminho = arquivo({ ...minimo, clientes: {} });
+  const cfg = carregarConfig(caminho);
+  await Promise.all([
+    adicionarCliente(caminho, cfg, 'acme', minimo.clientes.acme),
+    adicionarCliente(caminho, cfg, 'beta', minimo.clientes.beta),
+  ]);
+  expect(Object.keys(carregarConfig(caminho).clientes).sort()).toEqual(['acme', 'beta']);
 });

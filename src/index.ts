@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import './fuso.js';
+import { statSync } from 'node:fs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { type A1Certificate, Ambiente, NfseClient, parsePfx } from 'open-nfse';
 import { CAMINHO_PADRAO, type Config, carregarConfig, configurarEmpresa } from './config.js';
@@ -13,6 +14,7 @@ import { criarServidor, type Servicos } from './server.js';
 
 function montar(config: Config, caminhoConfig: string): Servicos {
   const retryStore = criarRetryStoreEmArquivo(config.pastaEstado);
+  const dpsCounter = criarContadorEmArquivo(config.pastaEstado);
   // Lido uma vez para o cliente e para o aviso de vencimento; erro tenta de novo na próxima chamada.
   let cert: Promise<A1Certificate> | undefined;
   const certificado = () => {
@@ -30,7 +32,7 @@ function montar(config: Config, caminhoConfig: string): Servicos {
         layout: 'nt009',
         ambiente: config.ambiente === 'producao' ? Ambiente.Producao : Ambiente.ProducaoRestrita,
         certificado: { load: certificado },
-        dpsCounter: criarContadorEmArquivo(config.pastaEstado),
+        dpsCounter,
         retryStore,
       }),
   );
@@ -39,6 +41,7 @@ function montar(config: Config, caminhoConfig: string): Servicos {
     config,
     registro: criarRegistro(config.pastaEstado),
     retryStore,
+    dpsCounter,
     agora: () => new Date(),
     validadeCertificado: async () => (await certificado()).expiresOn,
     caminhoConfig,
@@ -53,14 +56,21 @@ function montar(config: Config, caminhoConfig: string): Servicos {
 async function principal(): Promise<void> {
   const caminhoConfig = process.env.FISCAL_MCP_CONFIG ?? CAMINHO_PADRAO;
   // Montado na primeira ferramenta: sem config, o MCP sobe e o erro pede o configurar_empresa.
-  let servicos: Servicos | undefined;
+  let montado: { servicos: Servicos; certificado: string; versao: number } | undefined;
+  const versao = (arquivo: string) => statSync(arquivo, { throwIfNoEntry: false })?.mtimeMs ?? 0;
   const obter = () => {
-    servicos ??= montar(carregarConfig(caminhoConfig), caminhoConfig);
-    return servicos;
+    // A open-nfse guarda o certificado no cliente: arquivo trocado (renovação) remonta tudo.
+    if (montado && versao(montado.certificado) !== montado.versao) montado = undefined;
+    if (!montado) {
+      const config = carregarConfig(caminhoConfig);
+      const servicos = montar(config, caminhoConfig);
+      montado = { servicos, certificado: config.certificado, versao: versao(config.certificado) };
+    }
+    return montado.servicos;
   };
   const configurar = async (campos: Parameters<typeof configurarEmpresa>[1]) => {
     const config = await configurarEmpresa(caminhoConfig, campos);
-    servicos = undefined; // a próxima chamada remonta com o config novo
+    montado = undefined; // a próxima chamada remonta com o config novo
     return config;
   };
   await criarServidor(obter, () => new Date(), configurar).connect(new StdioServerTransport());

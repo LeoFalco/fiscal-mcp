@@ -92,11 +92,34 @@ test('registro não duplica a mesma chave', async () => {
   expect(await r.listar({ mes: 12, ano: 2026 })).toHaveLength(1);
 });
 
-test('cursor gravado antes da leitura de eventos volta a zero uma vez', async () => {
+test('cursor de versão anterior volta a zero uma vez', async () => {
   const p = mkdtempSync(join(tmpdir(), 'nsu-'));
-  writeFileSync(join(p, 'nsu.json'), JSON.stringify({ ultimoNsu: 80 }));
+  writeFileSync(join(p, 'nsu.json'), JSON.stringify({ ultimoNsu: 80, eventos: true }));
   const r = criarRegistro(p);
   expect(await r.ultimoNsu()).toBe(0);
   await r.salvarUltimoNsu(90);
   expect(await r.ultimoNsu()).toBe(90);
+});
+
+test('garantirMinimo só sobe o contador', async () => {
+  const c = criarContadorEmArquivo(pasta());
+  await c.garantirMinimo(escopo, 20);
+  await c.garantirMinimo(escopo, 5);
+  expect(await c.next(escopo)).toBe('21');
+});
+
+test('duas montagens no mesmo arquivo dividem a fila e não perdem nota', async () => {
+  const p = pasta();
+  const nota = (n: number): NotaRegistrada => ({
+    chaveAcesso: String(n),
+    competencia: { mes: 12, ano: 2026 },
+    tomadorCnpj: null,
+    valor: n,
+    xmlPath: 'x',
+    pdfPath: null,
+    origem: 'mcp',
+    situacao: 'autorizada',
+  });
+  await Promise.all([criarRegistro(p).adicionar(nota(1)), criarRegistro(p).adicionar(nota(2))]);
+  expect(await criarRegistro(p).todas()).toHaveLength(2);
 });

@@ -8,7 +8,7 @@ import { NfseClientFake } from 'open-nfse/testing';
 import { beforeEach, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
 import type { ServicoDas } from '../src/das.js';
-import { criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
+import { criarContadorEmArquivo, criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
 import { criarServicoNfse, type ServicoNfse } from '../src/nfse/servico.js';
 import { criarServidor } from '../src/server.js';
 
@@ -57,6 +57,7 @@ beforeEach(async () => {
     config: cfg,
     registro: criarRegistro(cfg.pastaEstado),
     retryStore: criarRetryStoreEmArquivo(cfg.pastaEstado),
+    dpsCounter: criarContadorEmArquivo(cfg.pastaEstado),
     agora,
     validadeCertificado: async () => validade,
     caminhoConfig: join(pasta, 'config.json'),
@@ -185,6 +186,17 @@ test('emitir pergunta ao usuário com o resumo e o ambiente antes de transmitir'
     expect(perguntas[0]).toContain(trecho);
   }
   expect(fake.emittedChaves).toHaveLength(1);
+});
+
+test('segunda nota na competência avisa já na primeira linha da pergunta', async () => {
+  await texto('emitir_nfse', { confirmar: true });
+  const r = await texto('emitir_nfse', { confirmar: true, mesmoAssim: true });
+  expect(r.erro).toBe(false);
+  expect(perguntas).toHaveLength(2);
+  expect(perguntas[1]?.split('\n')[0]).toBe(
+    'Emitir uma SEGUNDA NFS-e de R$ 5.000,00 para acme em 12/2026? Já existe nota nesta competência.',
+  );
+  expect(fake.emittedChaves).toHaveLength(2);
 });
 
 test('usuário recusando a pergunta não emite', async () => {

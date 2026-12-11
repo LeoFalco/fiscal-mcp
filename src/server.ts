@@ -166,15 +166,17 @@ export function criarServidor(
             `${resumo(p).join('\n')}\nSe a segunda nota é intencional, chame de novo com mesmoAssim: true.`,
           );
         }
+        const segunda = p.existentes.length > 0;
         const aceitou = await confirmarNaTela([
-          `Emitir NFS-e de ${reais(p.valor)} para ${p.cliente} em ${formatarCompetencia(p.competencia)}?`,
+          `Emitir ${segunda ? 'uma SEGUNDA ' : ''}NFS-e de ${reais(p.valor)} para ${p.cliente} em ${formatarCompetencia(p.competencia)}?${segunda ? ' Já existe nota nesta competência.' : ''}`,
           ...resumo(p).slice(1),
         ]);
         if (!aceitou) return 'Emissão cancelada pelo usuário. Nada foi transmitido.';
         const r = await s.emitir(c, {
           cliente,
           valor,
-          mesmoAssim,
+          // Só a segunda nota que o usuário viu na tela: uma que chegue depois faz o emitir recusar.
+          mesmoAssim: p.existentes.length > 0,
           percentualEsperado: p.percentualTributos,
         });
         if (r.status === 'emitida') {

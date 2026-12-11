@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   type JustificativaCancelamento,
   type NfseEmitResult,
+  parseNfseXml,
   StatusDistribuicao,
   TipoDocumento,
   TipoEvento,
@@ -12,7 +13,7 @@ import {
 import { NfseClientFake } from 'open-nfse/testing';
 import { beforeEach, expect, test } from 'vitest';
 import type { Config } from '../src/config.js';
-import { criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
+import { criarContadorEmArquivo, criarRegistro, criarRetryStoreEmArquivo } from '../src/estado.js';
 import { type ClienteNfse, criarServicoNfse } from '../src/nfse/servico.js';
 
 const dez = { mes: 12, ano: 2026 };
@@ -43,6 +44,7 @@ function montar(cliente: ClienteNfse = fake) {
     config: cfg,
     registro: criarRegistro(cfg.pastaEstado),
     retryStore: criarRetryStoreEmArquivo(cfg.pastaEstado),
+    dpsCounter: criarContadorEmArquivo(cfg.pastaEstado),
     agora,
     validadeCertificado: async () => validade,
     caminhoConfig: join(pasta, 'config.json'),
@@ -207,6 +209,7 @@ test('reenvio autorizado da pendente é registrado e impede nova emissão', asyn
     config: { ...cfg, pastaSaida: join(pasta, 'o'), pastaEstado: join(pasta, 'o') },
     registro: criarRegistro(join(pasta, 'o')),
     retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
+    dpsCounter: criarContadorEmArquivo(join(pasta, 'o')),
     agora,
     validadeCertificado: async () => validade,
     caminhoConfig: join(pasta, 'config.json'),
@@ -317,6 +320,7 @@ test('I2b: reenvio autorizado é registrado mesmo sem o pendentes.json', async (
     config: { ...cfg, pastaSaida: join(pasta, 'o'), pastaEstado: join(pasta, 'o') },
     registro: criarRegistro(join(pasta, 'o')),
     retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
+    dpsCounter: criarContadorEmArquivo(join(pasta, 'o')),
     agora,
     validadeCertificado: async () => validade,
     caminhoConfig: join(pasta, 'config.json'),
@@ -623,6 +627,51 @@ test('evento de cancelamento usa o chNFSe do XML', async () => {
   expect((await montar().listar(dez)).notas.map((n) => n.situacao)).toEqual(['cancelada']);
 });
 
+test('estado de versão anterior relê o ADN: cancelada perde o PDF sem marca', async () => {
+  const nota = notaDoPortal(chave(1), 5000);
+  fake.seed.dfe([
+    {
+      nsu: 100,
+      chaveAcesso: nota.chave,
+      tipoDocumento: TipoDocumento.Nfse,
+      tipoEvento: null,
+      xmlDocumento: nota.xml,
+      dataHoraGeracao: new Date('2026-12-05T10:00:00Z'),
+    },
+    {
+      nsu: 101,
+      chaveAcesso: chave(77),
+      tipoDocumento: TipoDocumento.Evento,
+      tipoEvento: TipoEvento.Cancelamento,
+      xmlDocumento: `<evento><chNFSe>${nota.chave}</chNFSe></evento>`,
+      dataHoraGeracao: new Date('2026-12-06T10:00:00Z'),
+    },
+  ]);
+  // Cancelada pelo código antigo: o registro guardou o PDF de antes do cancelamento.
+  const pdfAntigo = join(pasta, 'antigo.pdf');
+  writeFileSync(pdfAntigo, 'sem marca');
+  await criarRegistro(cfg.pastaEstado).adicionar({
+    chaveAcesso: nota.chave,
+    competencia: dez,
+    tomadorCnpj: '99888777000100',
+    valor: 5000,
+    xmlPath: join(pasta, 'x.xml'),
+    pdfPath: pdfAntigo,
+    origem: 'adn',
+    situacao: 'cancelada',
+  });
+  fake.seed.nfse(nota.chave, {
+    chaveAcesso: nota.chave,
+    xmlNfse: nota.xml,
+    nfse: parseNfseXml(nota.xml),
+  } as NfseEmitResult);
+  writeFileSync(
+    join(cfg.pastaEstado, 'nsu.json'),
+    JSON.stringify({ ultimoNsu: 101, eventos: true }),
+  );
+  expect((await montar().baixar(nota.chave)).pdfPath).not.toBe(pdfAntigo);
+});
+
 test('baixar nota cancelada gera PDF novo com a marca', async () => {
   const s = montar();
   const r = await s.emitir(dez);
@@ -637,6 +686,26 @@ test('baixar nota cancelada gera PDF novo com a marca', async () => {
   const b = await s.baixar(r.chaveAcesso);
   expect(b.pdfPath).not.toBe(r.pdfPath);
   expect(opcoes).toEqual([{ situacao: 'cancelada' }]);
+  // O PDF com a marca é reaproveitado: não cria "(3)", "(4)" a cada chamada.
+  expect((await s.baixar(r.chaveAcesso)).pdfPath).toBe(b.pdfPath);
+  expect(opcoes).toHaveLength(1);
+});
+
+test('contador de nDPS sobe até o maior número visto no ADN, legível ou não', async () => {
+  const comDps = (n: number) =>
+    notaDoPortal(chave(n), 100, '2026-11-05').xml.replace(
+      '<serie>3</serie><nDPS>5306</nDPS>',
+      `<serie>900</serie><nDPS>${n}</nDPS>`,
+    );
+  const ilegivel = '<quebrado><serie>900</serie><nDPS>25</nDPS>';
+  semearAdn([
+    { chave: chave(20), xml: comDps(20) },
+    { chave: chave(25), xml: ilegivel },
+    { chave: chave(3), xml: comDps(3) },
+  ]);
+  await montar().listar(dez);
+  const escopo = { emitenteCnpj: cfg.emitente.cnpj, serie: '900' };
+  expect(await criarContadorEmArquivo(cfg.pastaEstado).next(escopo)).toBe('26');
 });
 
 test('com perfil do Simples a nota leva a alíquota efetiva do mês', async () => {
