@@ -6,7 +6,6 @@ export function competenciaDeData(d: Date): Competencia {
   return { mes: d.getMonth() + 1, ano: d.getFullYear() };
 }
 
-/** Meses desde o ano zero: compara e subtrai competências. */
 export function indiceMes(c: Competencia): number {
   return c.ano * 12 + c.mes;
 }
@@ -32,7 +31,6 @@ export function mesAnterior(hoje: Date): Competencia {
   return competenciaDeData(new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1));
 }
 
-/** Os 12 meses antes de c, do mais antigo ao mais recente. */
 export function mesesAnteriores(c: Competencia): Competencia[] {
   return Array.from({ length: 12 }, (_, i) =>
     competenciaDeData(new Date(c.ano, c.mes - 13 + i, 1)),

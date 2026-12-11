@@ -8,7 +8,6 @@ export interface DadosCnpj {
   cnae?: string;
   /** AAAA-MM, só quando a empresa tem menos de 1 ano: é quando o RBT12 precisa dele. */
   inicioAtividade?: string;
-  /** Anexo sugerido pelo CNAE; sem sugestão para CNAE fora da lista. */
   anexo?: Anexo;
 }
 
@@ -31,7 +30,6 @@ const CNAES_ANEXO_V = new Set([
 // Reparação de equipamentos de informática e comunicação: Anexo III direto, sem fator R.
 const CNAES_ANEXO_III = new Set(['9511800', '9512600']);
 
-/** Interpreta a resposta da BrasilAPI (api/cnpj/v1); separada do fetch para ser testável. */
 export function lerBrasilApi(j: Record<string, unknown>, agora: Date): DadosCnpj {
   const cnae = j.cnae_fiscal ? String(j.cnae_fiscal).padStart(7, '0') : undefined;
   const inicio = typeof j.data_inicio_atividade === 'string' ? j.data_inicio_atividade : '';

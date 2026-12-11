@@ -26,7 +26,6 @@ export function caminhoLivre(pasta: string, nome: string): string {
 }
 
 /**
- * Serializa leitura-modificação-escrita de um arquivo dentro do processo.
  * shortcut: duas sessões gravando no mesmo milissegundo perdem uma das escritas (a nota volta pelo
  * ADN); trocar por trava entre processos se o uso passar a ter muitas sessões em paralelo.
  */

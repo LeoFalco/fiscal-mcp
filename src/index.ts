@@ -17,7 +17,6 @@ import { criarServicoNfse } from './nfse/servico.js';
 import { avisoDeValidade, carregarCertificado, lerSegredoDoKeychain } from './segredos.js';
 import { criarServidor, type Servicos } from './server.js';
 
-/** Promessa criada na primeira chamada e reaproveitada; se falhar, a próxima chamada tenta de novo. */
 function memoizar<T>(criar: () => Promise<T>): () => Promise<T> {
   let p: Promise<T> | undefined;
   return () => {
@@ -85,7 +84,6 @@ async function principal(): Promise<void> {
     }
     return montado.servicos;
   };
-  /** Mudou o config: a próxima chamada remonta com ele. */
   const remontando =
     <A extends unknown[], R>(f: (caminho: string, ...a: A) => Promise<R>) =>
     async (...a: A) => {

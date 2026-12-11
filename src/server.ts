@@ -37,7 +37,6 @@ const NOMES_AMBIENTE = {
   'producao-restrita': 'Produção restrita (teste, sem validade)',
 };
 
-/** Título e linhas da prévia da nota. */
 function resumo(p: Previa): { titulo: string; linhas: string[] } {
   const titulo = `NFS-e de ${formatarCompetencia(p.competencia)} para ${p.cliente}`;
   const linhas = [
@@ -69,7 +68,6 @@ export type Servicos = ServicoNfse & {
   avisoCertificado: () => Promise<string | undefined>;
 };
 
-/** Operações no arquivo de config; quem as fornece remonta os serviços depois. */
 export type Configuracao = {
   configurarEmpresa: (campos: CamposEmpresa) => Promise<Config>;
   cadastrarCliente: (apelido: string, novo: ClienteNovo) => Promise<void>;
@@ -194,7 +192,6 @@ export function criarServidor(deps: {
     }
   }
 
-  /** A folha do fator R mínimo sobre a média faturada nos 12 meses. Sem notas, nada. */
   async function folhaSugerida(): Promise<number | undefined> {
     try {
       const f = await servico().faturamento(mesAnterior(agora()));

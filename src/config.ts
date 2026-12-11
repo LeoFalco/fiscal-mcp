@@ -57,7 +57,6 @@ const esquema = z
     percentualTributosSN: z.number().min(0).max(100).optional(),
     simples: simples.optional(),
     servico,
-    /** Começa vazio no onboarding; cadastrar_cliente acrescenta. */
     clientes: z.record(z.string().min(1), cliente).default({}),
     nomePdf: z.string().min(1).default('NFS-e {numero} {cliente} {AAAA}-{MM}.pdf'),
     /** Só o ambiente de demonstração por enquanto: produção ainda não tem autenticação. */
@@ -81,7 +80,6 @@ export type ClienteResolvido = {
 
 export const CAMINHO_PADRAO = join(homedir(), '.config', 'fiscal-mcp', 'config.json');
 
-/** Erro de validação do config; campos são os caminhos dos campos recusados, como simples ou emitente.cnpj. */
 export class ConfigInvalida extends Error {
   constructor(
     caminho: string,
@@ -108,17 +106,12 @@ export function carregarConfig(caminho: string): Config {
 }
 
 type EntradaConfig = z.input<typeof esquema>;
-/** Campos a gravar; objetos aninhados mesclam campo a campo, então também são parciais. */
 export type CamposEmpresa = {
   [K in keyof EntradaConfig]?: EntradaConfig[K] extends Record<string, unknown> | undefined
     ? Partial<EntradaConfig[K]>
     : EntradaConfig[K];
 };
 
-/**
- * Cria ou atualiza o config com os campos dados; os objetos aninhados mesclam campo a campo e
- * clientes não mudam aqui. Valida o arquivo inteiro antes de gravar.
- */
 export function configurarEmpresa(caminho: string, campos: CamposEmpresa): Promise<Config> {
   // Ferramentas em paralelo leriam o mesmo config e a última escrita apagaria a outra.
   // shortcut: só serializa dentro do processo; duas sessões cadastrando juntas ainda perdem uma
@@ -179,7 +172,6 @@ function validarConfig(bruto: unknown, caminho: string): Config {
   };
 }
 
-/** Grava um cliente novo no config; valida o arquivo inteiro com as regras da subida. */
 export function adicionarCliente(
   caminho: string,
   apelido: string,
