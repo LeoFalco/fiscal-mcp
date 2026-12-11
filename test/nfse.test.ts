@@ -36,9 +36,8 @@ function config(pasta: string): Config {
 let pasta: string;
 let fake: NfseClientFake<'nt009'>;
 let cfg: Config;
-let validade: Date;
 
-function montar(cliente: ClienteNfse = fake) {
+function montar(cliente: ClienteNfse = fakeComoCliente()) {
   return criarServicoNfse({
     cliente,
     config: cfg,
@@ -46,8 +45,6 @@ function montar(cliente: ClienteNfse = fake) {
     retryStore: criarRetryStoreEmArquivo(cfg.pastaEstado),
     dpsCounter: criarContadorEmArquivo(cfg.pastaEstado),
     agora,
-    validadeCertificado: async () => validade,
-    caminhoConfig: join(pasta, 'config.json'),
   });
 }
 
@@ -83,7 +80,6 @@ beforeEach(() => {
   pasta = mkdtempSync(join(tmpdir(), 'nfse-'));
   fake = new NfseClientFake({ layout: 'nt009' });
   cfg = config(pasta);
-  validade = new Date('2027-06-01T00:00:00-03:00');
 });
 
 test('prévia não emite', async () => {
@@ -129,7 +125,7 @@ test('falha transitória fica pendente e bloqueia nova tentativa', async () => {
   const s = montar();
   const r = await s.emitir(dez);
   expect(r.status).toBe('pendente');
-  await expect(s.emitir(dez)).rejects.toThrow('Há uma emissão pendente para 12/2026');
+  await expect(s.emitir(dez)).rejects.toThrow('pendente de reenvio à SEFIN');
   expect(fake.emittedChaves).toHaveLength(0);
 });
 
@@ -171,14 +167,21 @@ test('listar soma notas do MCP e do ADN e avança o cursor', async () => {
   expect(await criarRegistro(cfg.pastaEstado).ultimoNsu()).toBeGreaterThan(0);
 });
 
+/** O fake não grava a DPS pendente no RetryStore; o cliente real grava (emit.js da open-nfse). */
 function fakeComoCliente(): ClienteNfse {
   return {
-    emitir: fake.emitir.bind(fake) as ClienteNfse['emitir'],
-    fetchByNsu: fake.fetchByNsu.bind(fake),
-    replayPendingEvents: fake.replayPendingEvents.bind(fake),
-    gerarDanfse: fake.gerarDanfse.bind(fake),
-    cancelar: fake.cancelar.bind(fake),
-    fetchByChave: fake.fetchByChave.bind(fake),
+    emitir: (async (p: Parameters<ClienteNfse['emitir']>[0]) => {
+      const r = await fake.emitir(p);
+      if (r.status === 'retry_pending') {
+        await criarRetryStoreEmArquivo(cfg.pastaEstado).save(r.pending);
+      }
+      return r;
+    }) as ClienteNfse['emitir'],
+    fetchByNsu: (p) => fake.fetchByNsu(p),
+    replayPendingEvents: (store) => fake.replayPendingEvents(store),
+    gerarDanfse: (n, o) => fake.gerarDanfse(n, o),
+    cancelar: (p) => fake.cancelar(p),
+    fetchByChave: (c) => fake.fetchByChave(c),
   };
 }
 
@@ -211,8 +214,6 @@ test('reenvio autorizado da pendente é registrado e impede nova emissão', asyn
     retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
     dpsCounter: criarContadorEmArquivo(join(pasta, 'o')),
     agora,
-    validadeCertificado: async () => validade,
-    caminhoConfig: join(pasta, 'config.json'),
   }).emitir(dez);
   if (ok.status !== 'emitida' || !pendente) throw new Error('fixture');
   let emitiu = 0;
@@ -322,8 +323,6 @@ test('I2b: reenvio autorizado é registrado mesmo sem o pendentes.json', async (
     retryStore: criarRetryStoreEmArquivo(join(pasta, 'o')),
     dpsCounter: criarContadorEmArquivo(join(pasta, 'o')),
     agora,
-    validadeCertificado: async () => validade,
-    caminhoConfig: join(pasta, 'config.json'),
   }).emitir(dez);
   if (ok.status !== 'emitida') throw new Error('fixture');
   const cliente: ClienteNfse = {
@@ -566,42 +565,6 @@ test('no primeiro ano o RBT12 do faturamento é o proporcional, o mesmo do DAS',
   const f = await s.faturamento(dez);
   expect(f.rbt12).toBe(120_000);
   expect(f.rbt12).toBe((await s.calcularDas(dez)).rbt12);
-});
-
-test('aviso do certificado: vencido, perto de vencer e longe', async () => {
-  validade = new Date('2027-06-01T00:00:00-03:00');
-  expect(await montar().avisoCertificado()).toBeUndefined();
-  validade = new Date('2026-12-20T15:00:00-03:00');
-  expect(await montar().avisoCertificado()).toContain('vence em 10 dias');
-  validade = new Date('2026-12-01T00:00:00-03:00');
-  expect(await montar().avisoCertificado()).toContain('venceu em 01/12/2026');
-});
-
-test('cadastrar cliente grava no config e já vale para emitir', async () => {
-  const caminho = join(pasta, 'config.json');
-  const { pastaEstado: _e, pastaSaida: _s, ...noArquivo } = cfg;
-  writeFileSync(caminho, JSON.stringify({ ...noArquivo, pastaEstado: pasta, pastaSaida: pasta }));
-  const s = montar();
-  await s.cadastrarCliente('beta', { cnpj: '11444777000161', nome: 'BETA SA', valorPadrao: 900 });
-  const salvo = JSON.parse(readFileSync(caminho, 'utf8'));
-  expect(salvo.clientes.beta).toEqual({
-    cnpj: '11444777000161',
-    nome: 'BETA SA',
-    valorPadrao: 900,
-  });
-  expect(salvo.clientes.acme.cnpj).toBe('99888777000100');
-  expect((await s.previa(dez, 'beta')).valor).toBe(900);
-
-  await expect(
-    s.cadastrarCliente('beta', { cnpj: '22333444000181', nome: 'X', valorPadrao: 1 }),
-  ).rejects.toThrow('já está no config');
-  await expect(
-    s.cadastrarCliente('gama', { cnpj: '99888777000100', nome: 'X', valorPadrao: 1 }),
-  ).rejects.toThrow('mesmo CNPJ');
-  await expect(
-    s.cadastrarCliente('delta', { cnpj: '123', nome: 'X', valorPadrao: 1 }),
-  ).rejects.toThrow('14 dígitos');
-  expect(Object.keys(JSON.parse(readFileSync(caminho, 'utf8')).clientes)).toEqual(['acme', 'beta']);
 });
 
 test('evento de cancelamento usa o chNFSe do XML', async () => {

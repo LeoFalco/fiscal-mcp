@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { join } from 'node:path';
 import {
   isPendingEmission,
   isPendingEventoCancelamento,
@@ -18,25 +17,20 @@ import {
   TipoEvento,
   UnreadableAuthorizedNfseError,
 } from 'open-nfse';
+import { caminhoLivre, gravar } from '../arquivos.js';
 import {
   type Competencia,
   competenciaDeData,
   formatarCompetencia,
   mesesAnteriores,
   mesmaCompetencia,
-  nomeDoPdf,
 } from '../competencia.js';
-import {
-  adicionarCliente,
-  type ClienteNovo,
-  type ClienteResolvido,
-  type Config,
-  resolverCliente,
-} from '../config.js';
+import { type ClienteResolvido, type Config, resolverCliente } from '../config.js';
 import type { ContadorDps, NotaRegistrada, Registro } from '../estado.js';
 import { type CalculoDas, calcularDas, calcularRbt12 } from '../simples.js';
 import { comTrava } from '../trava.js';
 import {
+  chaveDoEvento,
   cnpjDaChave,
   competenciaDaChave,
   dadosDaDps,
@@ -85,8 +79,6 @@ const EVENTOS_DE_CANCELAMENTO = new Set<TipoEvento | null>([
   TipoEvento.CancelamentoPorOficio,
 ]);
 
-const DIA_MS = 86_400_000;
-
 export type ServicoNfse = ReturnType<typeof criarServicoNfse>;
 
 /** Série das DPS emitidas pela API, separada da numeração do Emissor web. */
@@ -99,20 +91,15 @@ export function criarServicoNfse(deps: {
   retryStore: RetryStore;
   dpsCounter: ContadorDps;
   agora: () => Date;
-  validadeCertificado: () => Promise<Date>;
-  caminhoConfig: string;
 }) {
-  const {
-    cliente,
-    config,
-    registro,
-    retryStore,
-    dpsCounter,
-    agora,
-    validadeCertificado,
-    caminhoConfig,
-  } = deps;
+  const { cliente, config, registro, retryStore, dpsCounter, agora } = deps;
   const trava = join(config.pastaEstado, 'emitir.lock');
+  const caminhoXml = (nome: string) => join(config.pastaEstado, 'xml', `${nome}.xml`);
+  // A SEFIN de produção roda segundos atrás e recusa horário no futuro dela (E0008).
+  const horaSefin = () => new Date(agora().getTime() - 60_000);
+  // O PDF de antes não tem a marca d'água: o baixar gera outro.
+  const marcarCancelada = (chave: string) =>
+    registro.atualizar(chave, { situacao: 'cancelada', pdfPath: null });
 
   function dadosDaNota(nfse: NFSe): {
     competencia: Competencia;
@@ -150,17 +137,14 @@ export function criarServicoNfse(deps: {
           EVENTOS_DE_CANCELAMENTO.has(doc.tipoEvento)
         ) {
           // A lib não garante que a chave do documento de evento seja a da nota: o chNFSe do XML é.
-          const alvo =
-            /<chNFSe>([^<]{50})<\/chNFSe>/.exec(doc.xmlDocumento)?.[1] ?? doc.chaveAcesso;
+          const alvo = chaveDoEvento(doc.xmlDocumento) ?? doc.chaveAcesso;
           // Cancelada pelo portal, por substituição ou pelo município: deixa de bloquear a competência.
-          if (cnpjDaChave(alvo) === config.emitente.cnpj) {
-            await registro.atualizar(alvo, { situacao: 'cancelada', pdfPath: null });
-          }
+          if (cnpjDaChave(alvo) === config.emitente.cnpj) await marcarCancelada(alvo);
           continue;
         }
         if (cnpjDaChave(doc.chaveAcesso) !== config.emitente.cnpj) continue;
         if (doc.tipoDocumento !== TipoDocumento.Nfse) continue;
-        const xmlPath = join(config.pastaEstado, 'xml', `${doc.chaveAcesso}.xml`);
+        const xmlPath = caminhoXml(doc.chaveAcesso);
         let nota: NotaRegistrada;
         try {
           const dados = dadosDaNota(parseNfseXml(doc.xmlDocumento));
@@ -205,11 +189,6 @@ export function criarServicoNfse(deps: {
     }
   }
 
-  async function gravar(caminho: string, conteudo: string | Buffer): Promise<void> {
-    await mkdir(join(caminho, '..'), { recursive: true });
-    await writeFile(caminho, conteudo);
-  }
-
   async function listar(c: Competencia, apelido?: string) {
     await sincronizarAdn();
     const cnpj = apelido === undefined ? undefined : resolverCliente(config, apelido).cnpj;
@@ -219,12 +198,16 @@ export function criarServicoNfse(deps: {
     return { notas, total: somar(notas) };
   }
 
-  /** Nota ilegível não diz o tomador: conta para todos, do lado seguro. */
-  async function existentes(c: Competencia, cnpj: string): Promise<NotaRegistrada[]> {
-    const { notas } = await listar(c);
-    return notas.filter(
+  /**
+   * Sincroniza o ADN e devolve as notas do tomador na competência e o percentual do Simples para
+   * uma nota nova de valor. Nota ilegível não diz o tomador: conta para todos, do lado seguro.
+   */
+  async function conferirMes(c: Competencia, cnpj: string, valor: number) {
+    await sincronizarAdn();
+    const existentes = (await registro.listar(c)).filter(
       (n) => n.situacao !== 'cancelada' && (n.tomadorCnpj === cnpj || n.tomadorCnpj === null),
     );
+    return { existentes, tributos: await percentualTributos(c, valor) };
   }
 
   function apelidoDoCnpj(cnpj: string | null): string {
@@ -255,7 +238,7 @@ export function criarServicoNfse(deps: {
     emissao: { chaveAcesso: string; xmlNfse: string; nfse: NFSe },
   ): Promise<{ chaveAcesso: string; pdfPath: string | null; aviso?: string }> {
     const { chaveAcesso, xmlNfse, nfse } = emissao;
-    const xmlPath = join(config.pastaEstado, 'xml', `${chaveAcesso}.xml`);
+    const xmlPath = caminhoXml(chaveAcesso);
     await registro.adicionar({
       chaveAcesso,
       competencia: c,
@@ -302,7 +285,7 @@ export function criarServicoNfse(deps: {
     tomadorCnpj: string | null,
     e: UnreadableAuthorizedNfseError,
   ) {
-    const xmlPath = join(config.pastaEstado, 'xml', `${e.chaveAcesso}.xml`);
+    const xmlPath = caminhoXml(e.chaveAcesso);
     await registro.adicionar({
       chaveAcesso: e.chaveAcesso,
       competencia: c,
@@ -327,7 +310,7 @@ export function criarServicoNfse(deps: {
     for (const item of await cliente.replayPendingEvents(retryStore)) {
       const chaveCancelada = cancelamentos.get(item.id);
       if (item.status === 'success' && chaveCancelada) {
-        await registro.atualizar(chaveCancelada, { situacao: 'cancelada', pdfPath: null });
+        await marcarCancelada(chaveCancelada);
       } else if (item.status === 'success_emission') {
         const nfse = item.emission.nfse as NFSe;
         const dados = dadosDaNota(nfse);
@@ -347,11 +330,21 @@ export function criarServicoNfse(deps: {
     }
   }
 
+  /** Sob a trava: reenvia as pendentes e recusa se alguma emissão ainda não foi resolvida. */
+  async function resolverPendentes(): Promise<void> {
+    await reprocessarPendentes();
+    if ((await retryStore.list()).some(isPendingEmission)) {
+      throw new Error(
+        'Há uma NFS-e pendente de reenvio à SEFIN (falha de rede ou limite da SEFIN). Tente de novo ' +
+          'em alguns minutos: o MCP reenvia a mesma DPS antes de qualquer outra operação.',
+      );
+    }
+  }
+
   async function previa(c: Competencia, apelido?: string, valor?: number): Promise<Previa> {
     const cli = resolverCliente(config, apelido);
     const v = valor ?? cli.valorPadrao;
-    const jaExistentes = await existentes(c, cli.cnpj);
-    const tributos = await percentualTributos(c, v);
+    const { existentes: jaExistentes, tributos } = await conferirMes(c, cli.cnpj, v);
     return {
       ambiente: config.ambiente,
       competencia: c,
@@ -380,24 +373,17 @@ export function criarServicoNfse(deps: {
     mesmoAssim: boolean,
     percentualEsperado?: number,
   ): Promise<Emitida> {
-    const rotulo = formatarCompetencia(c);
-    await reprocessarPendentes();
-    if ((await retryStore.list()).some(isPendingEmission)) {
-      throw new Error(
-        `Há uma emissão pendente para ${rotulo} (falha de rede ou limite da SEFIN). ` +
-          'Tente de novo em alguns minutos: o MCP reenvia a mesma DPS antes de qualquer nova.',
-      );
-    }
+    await resolverPendentes();
     // Sincroniza o ADN mesmo com mesmoAssim: o contador de nDPS se acerta por ele.
-    const jaExistentes = await existentes(c, cli.cnpj);
+    const { existentes: jaExistentes, tributos } = await conferirMes(c, cli.cnpj, valor);
     if (!mesmoAssim && jaExistentes.length > 0) {
       throw new Error(
-        `Já existe NFS-e da competência ${rotulo} para ${cli.cnpj} (${cli.apelido}). ` +
+        `Já existe NFS-e da competência ${formatarCompetencia(c)} para ${cli.cnpj} (${cli.apelido}). ` +
           'Se a segunda nota é intencional, chame de novo com mesmoAssim: true.',
       );
     }
 
-    const pTotTribSN = (await percentualTributos(c, valor)).valor;
+    const pTotTribSN = tributos.valor;
     if (percentualEsperado !== undefined && pTotTribSN !== percentualEsperado) {
       throw new Error(
         `Os tributos do Simples na nota mudaram de ${percentualEsperado}% para ${pTotTribSN}% desde a ` +
@@ -418,9 +404,8 @@ export function criarServicoNfse(deps: {
           },
         },
         serie: SERIE,
-        // A SEFIN de produção roda segundos atrás e recusa dhEmi no futuro dela (E0008).
         // shortcut: no 1º minuto do dia o dhEmi cai na véspera do dCompet; emitir de madrugada é improvável.
-        dhEmi: new Date(agora().getTime() - 60_000),
+        dhEmi: horaSefin(),
         dCompet: dCompet(c),
         servico: { ...cli.servico },
         valores: { vServ: valor, pTotTribSN },
@@ -440,8 +425,6 @@ export function criarServicoNfse(deps: {
     }
 
     if (resultado.status === 'retry_pending') {
-      // A lib real já gravou no store; o save idempotente cobre clientes que não gravam (o fake).
-      await retryStore.save(resultado.pending);
       return {
         status: 'pendente',
         mensagem: `A SEFIN não respondeu (${resultado.error.message}). A DPS ficou guardada para reenvio.`,
@@ -462,7 +445,7 @@ export function criarServicoNfse(deps: {
     return apelido === cnpj ? cnpj : `${apelido} (${cnpj})`;
   }
 
-  /** Nota do emitente pela chave: procura no registro e, se faltar, no ADN. */
+  /** Nota do emitente pela chave, com a situação atualizada pelo ADN. */
   async function notaDoEmitente(chave: string): Promise<NotaRegistrada> {
     if (chave.length !== 50) {
       throw new Error(`Chave de acesso inválida: "${chave}". São 50 caracteres.`);
@@ -470,11 +453,8 @@ export function criarServicoNfse(deps: {
     if (cnpjDaChave(chave) !== config.emitente.cnpj) {
       throw new Error(`A nota ${chave} não foi emitida por ${config.emitente.cnpj}.`);
     }
-    let nota = await registro.buscar(chave);
-    if (!nota) {
-      await sincronizarAdn();
-      nota = await registro.buscar(chave);
-    }
+    await sincronizarAdn();
+    const nota = await registro.buscar(chave);
     if (!nota) throw new Error(`Não achei a nota ${chave} no registro nem no ADN.`);
     return nota;
   }
@@ -486,7 +466,6 @@ export function criarServicoNfse(deps: {
   ): Promise<Cancelamento> {
     return comTrava(trava, async () => {
       await reprocessarPendentes();
-      await sincronizarAdn();
       const nota = await notaDoEmitente(chave);
       if (nota.situacao === 'cancelada') throw new Error(`A nota ${chave} já está cancelada.`);
       const pendente = (await retryStore.list()).some(
@@ -505,33 +484,27 @@ export function criarServicoNfse(deps: {
           autor: { CNPJ: config.emitente.cnpj },
           cMotivo,
           xMotivo,
-          // Mesmo atraso do dhEmi: a SEFIN de produção recusa horário no futuro dela.
-          dhEvento: new Date(agora().getTime() - 60_000),
-          retryStore,
+          dhEvento: horaSefin(),
         });
       } catch (e) {
         if (e instanceof ReceitaRejectionError) throw new Error(explicarRejeicao(e));
         throw e;
       }
       if (r.status === 'retry_pending') {
-        await retryStore.save(r.pending);
         return {
           status: 'pendente',
           mensagem: `A SEFIN não respondeu (${r.error.message}). O pedido de cancelamento ficou guardado para reenvio.`,
         };
       }
-      // O PDF de antes não tem a marca d'água: o baixar gera outro.
-      await registro.atualizar(chave, { situacao: 'cancelada', pdfPath: null });
-      const xmlEvento = join(config.pastaEstado, 'xml', `${chave}-cancelamento.xml`);
-      await gravar(xmlEvento, r.evento.xmlEvento).catch(() => undefined);
+      await marcarCancelada(chave);
+      await gravar(caminhoXml(`${chave}-cancelamento`), r.evento.xmlEvento).catch(() => undefined);
       return { status: 'cancelada' };
     });
   }
 
   /** PDF da nota: o que já está no disco ou um novo, gerado do XML que a SEFIN devolve. */
   async function baixar(chave: string): Promise<{ pdfPath: string; nota: NotaRegistrada }> {
-    // Sincroniza antes: um cancelamento feito no portal zera o pdfPath de antes da marca d'água.
-    await sincronizarAdn();
+    // A sincronização em notaDoEmitente zera o pdfPath de nota cancelada no portal.
     const nota = await notaDoEmitente(chave);
     const cancelada = nota.situacao === 'cancelada';
     // Cancelar zera o pdfPath: PDF guardado de nota cancelada já saiu com a marca d'água.
@@ -609,7 +582,6 @@ export function criarServicoNfse(deps: {
     };
   }
 
-  /** Chamado depois de sincronizar o ADN, que existentes já faz. */
   async function percentualTributos(
     c: Competencia,
     valor: number,
@@ -652,25 +624,6 @@ export function criarServicoNfse(deps: {
     };
   }
 
-  async function avisoCertificado(): Promise<string | undefined> {
-    const validade = await validadeCertificado();
-    const dias = Math.ceil((validade.getTime() - agora().getTime()) / DIA_MS);
-    const data = validade.toLocaleDateString('pt-BR');
-    if (dias <= 0) {
-      return `O certificado venceu em ${data}: a SEFIN recusa o que ele assina. Renove e troque o arquivo.`;
-    }
-    if (dias <= 30) {
-      return (
-        `O certificado vence em ${dias} ${dias === 1 ? 'dia' : 'dias'} (${data}). ` +
-        'Renove antes e só troque o arquivo sem DPS pendente.'
-      );
-    }
-    return undefined;
-  }
-
-  const cadastrarCliente = (apelido: string, novo: ClienteNovo) =>
-    adicionarCliente(caminhoConfig, config, apelido, novo);
-
   return {
     ambiente: config.ambiente,
     previa,
@@ -684,17 +637,10 @@ export function criarServicoNfse(deps: {
     /** Sob a trava e sem DPS pendente: uma nota em reenvio ficaria fora da receita declarada. */
     calcularDas: (c: Competencia) =>
       comTrava(trava, async () => {
-        await reprocessarPendentes();
-        if ((await retryStore.list()).some(isPendingEmission)) {
-          throw new Error(
-            'Há NFS-e pendente de reenvio à SEFIN: a receita do mês ainda não é certa. Tente de novo em alguns minutos.',
-          );
-        }
+        await resolverPendentes();
         await sincronizarAdn();
         return calcularDasDoMes(c);
       }),
-    avisoCertificado,
-    cadastrarCliente,
   };
 }
 
@@ -703,14 +649,21 @@ function somar(notas: NotaRegistrada[]): number {
   return notas.reduce((s, n) => s + (n.situacao === 'cancelada' ? 0 : n.valor), 0);
 }
 
-/** Caminho em pasta com o nome dado, ou com (2), (3)... se já existir: não sobrescreve PDF antigo. */
-export function caminhoLivre(pasta: string, nome: string): string {
-  const ext = extname(nome);
-  const base = nome.slice(0, nome.length - ext.length);
-  for (let i = 1; ; i++) {
-    const p = join(pasta, i === 1 ? nome : `${base} (${i})${ext}`);
-    if (!existsSync(p)) return p;
-  }
+const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+export function nomeDoPdf(
+  modelo: string,
+  dados: { numero: string; cliente: string; competencia: Competencia },
+): string {
+  const { mes, ano } = dados.competencia;
+  const valores: Record<string, string> = {
+    numero: dados.numero,
+    cliente: dados.cliente,
+    AAAA: String(ano),
+    MM: String(mes).padStart(2, '0'),
+    Mmm: MESES[mes - 1] ?? '',
+  };
+  return modelo.replace(/\{(numero|cliente|AAAA|MM|Mmm)\}/g, (_, k: string) => valores[k] ?? '');
 }
 
 function explicarRejeicao(e: ReceitaRejectionError): string {

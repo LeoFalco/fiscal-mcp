@@ -18,7 +18,7 @@ export async function comTrava<T>(caminho: string, tarefa: () => Promise<T>): Pr
   // O PID de um processo que caiu pode ser reaproveitado por outro programa: o caminho deixa apagar à mão.
   const ocupada = () =>
     new Error(
-      `Já há uma emissão em andamento. Espere ela terminar e tente de novo. ` +
+      `Outra operação fiscal está em andamento. Espere ela terminar e tente de novo. ` +
         `Se nenhuma estiver em andamento, apague ${caminho}.`,
     );
   await mkdir(dirname(caminho), { recursive: true });

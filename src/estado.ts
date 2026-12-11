@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { DpsCounter, DpsCounterScope, PendingEvent, RetryStore } from 'open-nfse';
+import { escreverJsonAtomico, filaDe } from './arquivos.js';
 import { type Competencia, mesmaCompetencia } from './competencia.js';
 
 export type NotaRegistrada = {
@@ -18,13 +18,6 @@ export type NotaRegistrada = {
 
 export type Registro = ReturnType<typeof criarRegistro>;
 
-export async function escreverJsonAtomico(caminho: string, dado: unknown): Promise<void> {
-  await mkdir(dirname(caminho), { recursive: true });
-  const tmp = `${caminho}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(dado, null, 2), { mode: 0o600 });
-  await rename(tmp, caminho);
-}
-
 async function lerJson<T>(caminho: string, vazio: T, reviver?: (k: string, v: unknown) => unknown) {
   try {
     return JSON.parse(await readFile(caminho, 'utf8'), reviver) as T;
@@ -32,34 +25,6 @@ async function lerJson<T>(caminho: string, vazio: T, reviver?: (k: string, v: un
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return vazio;
     throw e;
   }
-}
-
-/**
- * Serializa leitura-modificação-escrita de um arquivo dentro do processo.
- * shortcut: duas sessões gravando no mesmo milissegundo perdem uma das escritas (a nota volta pelo
- * ADN); trocar por trava entre processos se o uso passar a ter muitas sessões em paralelo.
- */
-function fila() {
-  let cauda: Promise<unknown> = Promise.resolve();
-  return <T>(tarefa: () => Promise<T>): Promise<T> => {
-    const r = cauda.then(tarefa);
-    cauda = r.catch(() => undefined);
-    return r;
-  };
-}
-
-// Uma fila por arquivo no processo inteiro: remontar os serviços (config ou certificado novo) não
-// pode criar uma segunda fila sobre o mesmo arquivo enquanto a montagem anterior ainda grava nele.
-const filas = new Map<string, ReturnType<typeof fila>>();
-
-export function filaDe(caminho: string): ReturnType<typeof fila> {
-  const chave = resolve(caminho);
-  let f = filas.get(chave);
-  if (!f) {
-    f = fila();
-    filas.set(chave, f);
-  }
-  return f;
 }
 
 export type ContadorDps = DpsCounter & {

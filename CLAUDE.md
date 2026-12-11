@@ -22,9 +22,12 @@ nada de certificado nem SEFIN nos testes. Caminhos precisam funcionar no Windows
 ## Arquitetura
 
 - `src/index.ts` monta tudo na primeira chamada de ferramenta (sem config, o MCP sobe e pede o
-  `configurar_empresa`, que faz remontar): config → estado em arquivo → `NfseClient` real embrulhado em
-  `clientePreguicoso` (certificado/senha só são lidos na primeira chamada, para o erro aparecer na
-  conversa e não derrubar o MCP) → `criarServicoNfse` → `criarServidor`.
+  `configurar_empresa`; ele e o `cadastrar_cliente` gravam o config e fazem remontar): config →
+  estado em arquivo → `NfseClient` real (a open-nfse só carrega o certificado na primeira
+  operação, para o erro de certificado/senha aparecer na conversa e não derrubar o MCP) →
+  `criarServicoNfse` → `criarServidor`.
+- `src/arquivos.ts`: escrita atômica, fila por arquivo e caminho livre para PDF, usados pelo config,
+  pelo estado e pelos serviços.
 - `src/server.ts`: as ferramentas MCP e o texto das respostas. Erros viram `isError` via
   `responder`; o que transmite à SEFIN passa por `confirmarNaTela`.
 - `src/nfse/servico.ts`: a regra de negócio (prévia, emissão, listagem). Recebe tudo por injeção,

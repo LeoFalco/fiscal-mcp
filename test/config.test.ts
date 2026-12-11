@@ -1,8 +1,14 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test, vi } from 'vitest';
-import { adicionarCliente, carregarConfig, resolverCliente } from '../src/config.js';
+import { expect, test } from 'vitest';
+import {
+  adicionarCliente,
+  ConfigInvalida,
+  carregarConfig,
+  configurarEmpresa,
+  resolverCliente,
+} from '../src/config.js';
 
 function arquivo(conteudo: unknown): string {
   const caminho = join(mkdtempSync(join(tmpdir(), 'cfg-')), 'config.json');
@@ -30,17 +36,10 @@ const minimo = {
   },
 };
 
-afterEach(() => vi.unstubAllEnvs());
-
 test('carrega vários clientes e o nome de PDF padrão', () => {
   const cfg = carregarConfig(arquivo(minimo));
   expect(Object.keys(cfg.clientes)).toEqual(['acme', 'beta']);
   expect(cfg.nomePdf).toBe('NFS-e {numero} {cliente} {AAAA}-{MM}.pdf');
-});
-
-test('config do formato antigo explica o formato novo', () => {
-  const antigo = { certificadoPfx: '/tmp/cert.pfx', pastaSaida: '/tmp/n', ambiente: 'producao' };
-  expect(() => carregarConfig(arquivo(antigo))).toThrow(/formato antigo.*clientes/s);
 });
 
 test('aceita clientes vazio e recusa CNPJ repetido', () => {
@@ -79,11 +78,6 @@ test('resolverCliente: serviço do cliente vence o geral', () => {
   const cfg = carregarConfig(arquivo(minimo));
   expect(resolverCliente(cfg, 'acme').servico).toEqual(servico);
   expect(resolverCliente(cfg, 'beta').servico.cTribNac).toBe('010701');
-});
-
-test('FISCAL_MCP_CONFIG muda o caminho padrão', () => {
-  vi.stubEnv('FISCAL_MCP_CONFIG', arquivo(minimo));
-  expect(carregarConfig().emitente.cnpj).toBe('11222333000181');
 });
 
 test('arquivo ausente diz o caminho', () => {
@@ -130,10 +124,55 @@ test('~ no início dos caminhos vira a pasta pessoal', async () => {
 
 test('cadastrar dois clientes em paralelo grava os dois no arquivo', async () => {
   const caminho = arquivo({ ...minimo, clientes: {} });
-  const cfg = carregarConfig(caminho);
   await Promise.all([
-    adicionarCliente(caminho, cfg, 'acme', minimo.clientes.acme),
-    adicionarCliente(caminho, cfg, 'beta', minimo.clientes.beta),
+    adicionarCliente(caminho, 'acme', minimo.clientes.acme),
+    adicionarCliente(caminho, 'beta', minimo.clientes.beta),
   ]);
   expect(Object.keys(carregarConfig(caminho).clientes).sort()).toEqual(['acme', 'beta']);
+});
+
+test('cadastrar cliente recusa apelido repetido, CNPJ repetido e CNPJ inválido sem gravar', async () => {
+  const caminho = arquivo({ ...minimo, clientes: { acme: minimo.clientes.acme } });
+  await adicionarCliente(caminho, 'beta', {
+    cnpj: '11444777000161',
+    nome: 'BETA SA',
+    valorPadrao: 900,
+  });
+  expect(carregarConfig(caminho).clientes.beta).toEqual({
+    cnpj: '11444777000161',
+    nome: 'BETA SA',
+    valorPadrao: 900,
+  });
+  await expect(
+    adicionarCliente(caminho, 'beta', { cnpj: '22333444000181', nome: 'X', valorPadrao: 1 }),
+  ).rejects.toThrow('já está no config');
+  await expect(
+    adicionarCliente(caminho, 'gama', { cnpj: '99888777000100', nome: 'X', valorPadrao: 1 }),
+  ).rejects.toThrow('mesmo CNPJ');
+  await expect(
+    adicionarCliente(caminho, 'delta', { cnpj: '123', nome: 'X', valorPadrao: 1 }),
+  ).rejects.toThrow('14 dígitos');
+  expect(Object.keys(JSON.parse(readFileSync(caminho, 'utf8')).clientes)).toEqual(['acme', 'beta']);
+});
+
+test('config inválido diz quais campos faltam', () => {
+  const { percentualTributosSN: _, ...semTributos } = minimo;
+  const erro = (() => {
+    try {
+      carregarConfig(arquivo(semTributos));
+    } catch (e) {
+      return e;
+    }
+  })();
+  expect(erro).toBeInstanceOf(ConfigInvalida);
+  expect((erro as ConfigInvalida).campos).toEqual(['simples']);
+});
+
+test('configurarEmpresa mescla objetos aninhados campo a campo', async () => {
+  const caminho = arquivo(minimo);
+  await configurarEmpresa(caminho, { emitente: { codMunicipio: '4106902' } });
+  expect(carregarConfig(caminho).emitente).toEqual({
+    cnpj: '11222333000181',
+    codMunicipio: '4106902',
+  });
 });

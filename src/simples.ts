@@ -1,6 +1,7 @@
 import type { Competencia } from './competencia.js';
 
-export type Anexo = 'III' | 'V';
+export const ANEXOS = ['III', 'V'] as const;
+export type Anexo = (typeof ANEXOS)[number];
 
 export type PerfilSimples = {
   anexo: Anexo;
@@ -32,6 +33,12 @@ const TABELAS: Record<Anexo, [number, number, number][]> = {
 
 export const TETO_SIMPLES = 4_800_000;
 const FATOR_R_MINIMO = 0.28;
+
+/** Folha mensal que leva o fator R ao mínimo do Anexo III, arredondada para cima em dezenas. */
+export function folhaMinimaParaAnexoIII(receitaMediaMensal: number): number {
+  // Arredonda para centavos antes: 12000 × 0,28 dá 3360,0000000000005 em ponto flutuante.
+  return Math.ceil(Math.round(receitaMediaMensal * FATOR_R_MINIMO * 100) / 1000) * 10;
+}
 
 export type CalculoDas = {
   rbt12: number;

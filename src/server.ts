@@ -7,13 +7,21 @@ import {
   type Competencia,
   competenciaDeData,
   formatarCompetencia,
+  mesAnterior,
   parseCompetencia,
 } from './competencia.js';
-import type { CamposEmpresa, Config } from './config.js';
+import {
+  AMBIENTES,
+  type CamposEmpresa,
+  type ClienteNovo,
+  type Config,
+  ConfigInvalida,
+} from './config.js';
 import type { ServicoDas } from './das.js';
 import { numeroDaChave } from './nfse/chave.js';
 import type { Previa, ServicoNfse } from './nfse/servico.js';
-import { TETO_SIMPLES } from './simples.js';
+import { ONDE_GUARDAR_SENHA } from './segredos.js';
+import { ANEXOS, type Anexo, folhaMinimaParaAnexoIII, TETO_SIMPLES } from './simples.js';
 
 const { version: versao } = createRequire(import.meta.url)('../package.json') as {
   version: string;
@@ -22,15 +30,16 @@ const { version: versao } = createRequire(import.meta.url)('../package.json') as
 const reais = (v: number) =>
   v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }).replace(/ /g, ' ');
 
-const AMBIENTES = {
+const NOMES_AMBIENTE = {
   producao: 'Produção (nota com validade fiscal)',
   'producao-restrita': 'Produção restrita (teste, sem validade)',
 };
 
-function resumo(p: Previa): string[] {
+/** Título e linhas da prévia da nota. */
+function resumo(p: Previa): { titulo: string; linhas: string[] } {
+  const titulo = `NFS-e de ${formatarCompetencia(p.competencia)} para ${p.cliente}`;
   const linhas = [
-    `NFS-e de ${formatarCompetencia(p.competencia)} para ${p.cliente}`,
-    `Ambiente: ${AMBIENTES[p.ambiente]}`,
+    `Ambiente: ${NOMES_AMBIENTE[p.ambiente]}`,
     `Tomador: ${p.tomador.nome} (${p.tomador.cnpj})`,
     `Serviço: ${p.servico}`,
     `Valor: ${reais(p.valor)}`,
@@ -41,7 +50,7 @@ function resumo(p: Previa): string[] {
     const quem = n.tomadorCnpj ? '' : ' (ilegível, tomador desconhecido)';
     linhas.push(`Atenção: já existe nota nesta competência${quem}, chave ${n.chaveAcesso}.`);
   }
-  return linhas;
+  return { titulo, linhas };
 }
 
 const MOTIVOS = {
@@ -53,8 +62,16 @@ const MOTIVOS = {
 const percentual = (v: number) =>
   `${v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
 
-export type Servicos = ServicoNfse & { das?: ServicoDas };
-export type Configurar = (campos: CamposEmpresa) => Promise<Config>;
+export type Servicos = ServicoNfse & {
+  das?: ServicoDas;
+  avisoCertificado: () => Promise<string | undefined>;
+};
+
+/** Operações no arquivo de config; quem as fornece remonta os serviços depois. */
+export type Configuracao = {
+  configurarEmpresa: (campos: CamposEmpresa) => Promise<Config>;
+  cadastrarCliente: (apelido: string, novo: ClienteNovo) => Promise<void>;
+};
 
 const chave = z.string().describe('Chave de acesso da NFS-e (50 dígitos)');
 
@@ -69,17 +86,22 @@ async function responder(fazer: () => Promise<string>): Promise<Resposta> {
 }
 
 /**
- * fonte pode ser uma função: o index só monta o serviço quando o config existe, para o MCP subir
- * sem config e o onboarding acontecer pela conversa (configurar_empresa).
+ * servicos é chamado a cada ferramenta: sem config ele lança, e o MCP sobe mesmo assim para o
+ * onboarding acontecer pela conversa (configurar_empresa).
  */
-export function criarServidor(
-  fonte: Servicos | (() => Servicos),
-  agora: () => Date = () => new Date(),
-  configurar?: Configurar,
-  consultarCnpj: ConsultarCnpj = consultarBrasilApi,
-): McpServer {
+export function criarServidor(deps: {
+  servicos: () => Servicos;
+  configuracao: Configuracao;
+  agora?: () => Date;
+  consultarCnpj?: ConsultarCnpj;
+}): McpServer {
+  const {
+    servicos: servico,
+    configuracao,
+    agora = () => new Date(),
+    consultarCnpj = consultarBrasilApi,
+  } = deps;
   const servidor = new McpServer({ name: 'fiscal-mcp', version: versao });
-  const servico = () => (typeof fonte === 'function' ? fonte() : fonte);
   const das = () => {
     const d = servico().das;
     if (!d) {
@@ -90,11 +112,8 @@ export function criarServidor(
     return d;
   };
   /** O DAS é do mês fechado: sem competência, o mês anterior. */
-  const competenciaDoDas = (texto?: string): Competencia => {
-    if (texto) return parseCompetencia(texto, agora());
-    const h = agora();
-    return competenciaDeData(new Date(h.getFullYear(), h.getMonth() - 1, 1));
-  };
+  const competenciaDoDas = (texto?: string): Competencia =>
+    texto ? parseCompetencia(texto, agora()) : mesAnterior(agora());
   const competencia = (texto?: string) =>
     texto ? parseCompetencia(texto, agora()) : competenciaDeData(agora());
   const comAviso = async (linhas: string[]) => {
@@ -128,7 +147,7 @@ export function criarServidor(
    * Quem manda percentualTributosSN na chamada escolheu o fixo.
    */
   async function configurarComSimples(campos: CamposEmpresa): Promise<Config> {
-    if (!configurar) throw new Error('configurar_empresa indisponível.');
+    const configurar = configuracao.configurarEmpresa;
     const consultas = new Map<string, Promise<DadosCnpj>>();
     // Sem a consulta o onboarding segue: o usuário preenche o que faltar.
     const dados = (cnpj: string) => {
@@ -153,7 +172,8 @@ export function criarServidor(
       if (gravado.simples || !perguntar) return gravado;
     } catch (e) {
       // Só o Simples faltando: com outro campo errado, o formulário só atrasaria o erro.
-      if (!perguntar || !/: simples: informe simples[^;]*$/.test((e as Error).message)) throw e;
+      const soSimples = e instanceof ConfigInvalida && e.campos.every((c) => c === 'simples');
+      if (!perguntar || !soSimples) throw e;
     }
     try {
       const doCnpj = await dados(cnpj ?? (gravado as Config).emitente.cnpj);
@@ -172,17 +192,13 @@ export function criarServidor(
     }
   }
 
-  /** 28% da média faturada nos 12 meses: o mínimo do fator R para o Anexo III. Sem notas, nada. */
+  /** A folha do fator R mínimo sobre a média faturada nos 12 meses. Sem notas, nada. */
   async function folhaSugerida(): Promise<number | undefined> {
     try {
-      const h = agora();
-      const f = await servico().faturamento(
-        competenciaDeData(new Date(h.getFullYear(), h.getMonth() - 1, 1)),
-      );
+      const f = await servico().faturamento(mesAnterior(agora()));
       const meses = f.meses.filter((m) => m.total > 0);
       if (!meses.length) return undefined;
-      const media = meses.reduce((s, m) => s + m.total, 0) / meses.length;
-      return Math.ceil((media * 28) / 1000) * 10;
+      return folhaMinimaParaAnexoIII(meses.reduce((s, m) => s + m.total, 0) / meses.length);
     } catch {
       return undefined;
     }
@@ -240,7 +256,7 @@ export function criarServidor(
     if (r.action !== 'accept' || !r.content) return undefined;
     const { anexo, folhaMensal, inicioAtividade } = r.content as Record<string, string | number>;
     return {
-      anexo: anexo as 'III' | 'V',
+      anexo: anexo as Anexo,
       folhaMensal: Number(folhaMensal),
       ...(inicioAtividade ? { inicioAtividade: String(inicioAtividade) } : {}),
     };
@@ -276,8 +292,10 @@ export function criarServidor(
         const c = competencia(texto);
         if (!confirmar) {
           const p = await servico().previa(c, cliente, valor);
+          const { titulo, linhas } = resumo(p);
           return comAviso([
-            `Prévia da ${resumo(p).join('\n')}`,
+            `Prévia da ${titulo}`,
+            ...linhas,
             p.existentes.length > 0 && !mesmoAssim
               ? 'Para emitir outra mesmo assim, chame com confirmar: true e mesmoAssim: true.'
               : 'Para emitir, chame de novo com confirmar: true; o usuário confirma na tela.',
@@ -288,14 +306,19 @@ export function criarServidor(
         const s = servico();
         const p = await s.previa(c, cliente, valor);
         if (p.existentes.length > 0 && !mesmoAssim) {
+          const { titulo, linhas } = resumo(p);
           throw new Error(
-            `${resumo(p).join('\n')}\nSe a segunda nota é intencional, chame de novo com mesmoAssim: true.`,
+            [
+              titulo,
+              ...linhas,
+              'Se a segunda nota é intencional, chame de novo com mesmoAssim: true.',
+            ].join('\n'),
           );
         }
         const segunda = p.existentes.length > 0;
         const aceitou = await confirmarNaTela([
           `Emitir ${segunda ? 'uma SEGUNDA ' : ''}NFS-e de ${reais(p.valor)} para ${p.cliente} em ${formatarCompetencia(p.competencia)}?${segunda ? ' Já existe nota nesta competência.' : ''}`,
-          ...resumo(p).slice(1),
+          ...resumo(p).linhas,
         ]);
         if (!aceitou) return 'Emissão cancelada pelo usuário. Nada foi transmitido.';
         const r = await s.emitir(c, {
@@ -367,7 +390,7 @@ export function criarServidor(
         const n = await s.nota(ch);
         const linhas = [
           `Cancelar a NFS-e ${numeroDaChave(ch)} de ${reais(n.valor)} para ${s.nomeDoTomador(n.tomadorCnpj)} em ${formatarCompetencia(n.competencia)}?`,
-          `Ambiente: ${AMBIENTES[s.ambiente]}`,
+          `Ambiente: ${NOMES_AMBIENTE[s.ambiente]}`,
           `Motivo: ${motivo}: ${justificativa}`,
           `Chave: ${ch}`,
           'O cancelamento não tem volta.',
@@ -455,95 +478,86 @@ export function criarServidor(
     },
     ({ apelido, cnpj, nome, valorPadrao }) =>
       responder(async () => {
-        await servico().cadastrarCliente(apelido, { cnpj, nome, valorPadrao });
+        await configuracao.cadastrarCliente(apelido, { cnpj, nome, valorPadrao });
         return `Cliente ${apelido} cadastrado: ${nome} (${cnpj}), ${reais(valorPadrao)} por mês, serviço padrão do config.`;
       }),
   );
 
-  if (configurar) {
-    servidor.registerTool(
-      'configurar_empresa',
-      {
-        description:
-          'Cria ou atualiza o config do fiscal-mcp pela conversa (onboarding): certificado, emitente, ' +
-          'serviço, pastas, ambiente, perfil do Simples e Integra Contador. Na primeira vez, mande ' +
-          'tudo numa chamada: o config só é gravado se ficar completo e válido. Depois, mande só o ' +
-          'que muda. Não recebe a senha do certificado. Clientes ficam com cadastrar_cliente.',
-        inputSchema: {
-          certificado: z.string().optional().describe('Caminho do .pfx/.p12 (aceita ~)'),
-          ambiente: z.enum(['producao', 'producao-restrita']).optional(),
-          pastaSaida: z.string().optional().describe('Onde gravar os PDFs (aceita ~)'),
-          pastaEstado: z
-            .string()
-            .optional()
-            .describe('Onde guardar o estado; padrão ~/.local/share'),
-          emitente: z
-            .object({
-              cnpj: z.string().optional().describe('CNPJ da empresa, só dígitos'),
-              codMunicipio: z
-                .string()
-                .optional()
-                .describe(
-                  'Código IBGE do município, 7 dígitos; sem ele, vem do CNPJ pela BrasilAPI',
-                ),
-            })
-            .optional(),
-          servico: z
-            .object({
-              cTribNac: z.string().optional().describe('Código de tributação nacional'),
-              cNBS: z.string().optional().describe('Código NBS'),
-              descricao: z.string().optional(),
-            })
-            .optional()
-            .describe('Serviço padrão das notas'),
-          simples: z
-            .object({
-              anexo: z.enum(['III', 'V']).optional(),
-              folhaMensal: z
-                .number()
-                .min(0)
-                .optional()
-                .describe('Pró-labore mais salários com encargos por mês, para o fator R'),
-              inicioAtividade: z
-                .string()
-                .optional()
-                .describe('AAAA-MM do início, se faz menos de 1 ano'),
-            })
-            .optional()
-            .describe('Perfil do Simples: dá a alíquota efetiva da nota e o DAS'),
-          percentualTributosSN: z
-            .number()
-            .optional()
-            .describe('Percentual fixo na nota, só sem perfil do Simples'),
-          nomePdf: z.string().optional(),
-          integraContador: z
-            .object({ ambiente: z.literal('demonstracao') })
-            .optional()
-            .describe('Liga declarar_simples e gerar_das; hoje só no ambiente de demonstração'),
-        },
+  servidor.registerTool(
+    'configurar_empresa',
+    {
+      description:
+        'Cria ou atualiza o config do fiscal-mcp pela conversa (onboarding): certificado, emitente, ' +
+        'serviço, pastas, ambiente, perfil do Simples e Integra Contador. Na primeira vez, mande ' +
+        'tudo numa chamada: o config só é gravado se ficar completo e válido. Depois, mande só o ' +
+        'que muda. Não recebe a senha do certificado. Clientes ficam com cadastrar_cliente.',
+      inputSchema: {
+        certificado: z.string().optional().describe('Caminho do .pfx/.p12 (aceita ~)'),
+        ambiente: z.enum(AMBIENTES).optional(),
+        pastaSaida: z.string().optional().describe('Onde gravar os PDFs (aceita ~)'),
+        pastaEstado: z.string().optional().describe('Onde guardar o estado; padrão ~/.local/share'),
+        emitente: z
+          .object({
+            cnpj: z.string().optional().describe('CNPJ da empresa, só dígitos'),
+            codMunicipio: z
+              .string()
+              .optional()
+              .describe('Código IBGE do município, 7 dígitos; sem ele, vem do CNPJ pela BrasilAPI'),
+          })
+          .optional(),
+        servico: z
+          .object({
+            cTribNac: z.string().optional().describe('Código de tributação nacional'),
+            cNBS: z.string().optional().describe('Código NBS'),
+            descricao: z.string().optional(),
+          })
+          .optional()
+          .describe('Serviço padrão das notas'),
+        simples: z
+          .object({
+            anexo: z.enum(ANEXOS).optional(),
+            folhaMensal: z
+              .number()
+              .min(0)
+              .optional()
+              .describe('Pró-labore mais salários com encargos por mês, para o fator R'),
+            inicioAtividade: z
+              .string()
+              .optional()
+              .describe('AAAA-MM do início, se faz menos de 1 ano'),
+          })
+          .optional()
+          .describe('Perfil do Simples: dá a alíquota efetiva da nota e o DAS'),
+        percentualTributosSN: z
+          .number()
+          .optional()
+          .describe('Percentual fixo na nota, só sem perfil do Simples'),
+        nomePdf: z.string().optional(),
+        integraContador: z
+          .object({ ambiente: z.literal('demonstracao') })
+          .optional()
+          .describe('Liga declarar_simples e gerar_das; hoje só no ambiente de demonstração'),
       },
-      (campos) =>
-        responder(async () => {
-          const c = await configurarComSimples(campos as CamposEmpresa);
-          const linhas = [
-            'Configuração gravada.',
-            `Emitente: ${c.emitente.cnpj}, município ${c.emitente.codMunicipio}`,
-            `Ambiente: ${AMBIENTES[c.ambiente]}`,
-            `Certificado: ${c.certificado}`,
-            `PDFs em: ${c.pastaSaida}`,
-            c.simples
-              ? `Simples: Anexo ${c.simples.anexo}, folha mensal ${reais(c.simples.folhaMensal)}`
-              : `Tributos do Simples na nota: ${percentual(c.percentualTributosSN ?? 0)} fixo`,
-            `Clientes: ${Object.keys(c.clientes).join(', ') || 'nenhum; cadastre com cadastrar_cliente'}`,
-            c.integraContador ? 'Integra Contador: ambiente de demonstração' : '',
-            'A senha do certificado não vai no config: no macOS, guarde no Keychain com ' +
-              '`security add-generic-password -s fiscal-mcp -a cert-password -w`; em outro sistema, ' +
-              'na variável FISCAL_MCP_CERT_PASSWORD do MCP.',
-          ];
-          return linhas.filter(Boolean).join('\n');
-        }),
-    );
-  }
+    },
+    (campos) =>
+      responder(async () => {
+        const c = await configurarComSimples(campos);
+        const linhas = [
+          'Configuração gravada.',
+          `Emitente: ${c.emitente.cnpj}, município ${c.emitente.codMunicipio}`,
+          `Ambiente: ${NOMES_AMBIENTE[c.ambiente]}`,
+          `Certificado: ${c.certificado}`,
+          `PDFs em: ${c.pastaSaida}`,
+          c.simples
+            ? `Simples: Anexo ${c.simples.anexo}, folha mensal ${reais(c.simples.folhaMensal)}`
+            : `Tributos do Simples na nota: ${percentual(c.percentualTributosSN ?? 0)} fixo`,
+          `Clientes: ${Object.keys(c.clientes).join(', ') || 'nenhum; cadastre com cadastrar_cliente'}`,
+          c.integraContador ? 'Integra Contador: ambiente de demonstração' : '',
+          `A senha do certificado não vai no config: ${ONDE_GUARDAR_SENHA}`,
+        ];
+        return linhas.filter(Boolean).join('\n');
+      }),
+  );
 
   servidor.registerTool(
     'calcular_das',

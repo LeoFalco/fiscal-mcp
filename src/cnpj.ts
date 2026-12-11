@@ -1,3 +1,5 @@
+import type { Anexo } from './simples.js';
+
 /** O que a Receita publica do CNPJ e serve ao onboarding; tudo opcional, porque a consulta pode falhar. */
 export interface DadosCnpj {
   razaoSocial?: string;
@@ -7,7 +9,7 @@ export interface DadosCnpj {
   /** AAAA-MM, só quando a empresa tem menos de 1 ano: é quando o RBT12 precisa dele. */
   inicioAtividade?: string;
   /** Anexo sugerido pelo CNAE; sem sugestão para CNAE fora da lista. */
-  anexo?: 'III' | 'V';
+  anexo?: Anexo;
 }
 
 export type ConsultarCnpj = (cnpj: string) => Promise<DadosCnpj>;

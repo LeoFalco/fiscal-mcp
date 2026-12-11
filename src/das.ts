@@ -1,9 +1,8 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { caminhoLivre, gravar } from './arquivos.js';
 import { aaaamm, type Competencia, mesesAnteriores } from './competencia.js';
-import type { Config } from './config.js';
 import type { IntegraContador } from './integra.js';
-import { caminhoLivre, type ServicoNfse } from './nfse/servico.js';
+import type { ServicoNfse } from './nfse/servico.js';
+import type { PerfilSimples } from './simples.js';
 
 /** idAtividade do PGDAS-D: serviços sem retenção de ISS, ISS devido ao próprio município. */
 const ATIVIDADE = { III: 14, V: 11 } as const;
@@ -12,14 +11,13 @@ export type ServicoDas = ReturnType<typeof criarServicoDas>;
 
 export function criarServicoDas(deps: {
   nfse: Pick<ServicoNfse, 'calcularDas'>;
-  config: Config;
+  perfil: PerfilSimples;
+  pastaSaida: string;
   integra: IntegraContador;
 }) {
-  const { nfse, config, integra } = deps;
+  const { nfse, perfil, pastaSaida, integra } = deps;
 
-  async function corpo(c: Competencia, receitaMes: number, anteriores: number[]) {
-    const perfil = config.simples;
-    if (!perfil) throw new Error('Falta o perfil do Simples no config.');
+  function corpo(c: Competencia, receitaMes: number, anteriores: number[]) {
     const inicio = perfil.inicioAtividade;
     // Meses antes do início de atividade não existem para o PGDAS-D.
     const meses = mesesAnteriores(c)
@@ -55,9 +53,8 @@ export function criarServicoDas(deps: {
 
   async function gravarPdf(nome: string, base64: string | null): Promise<string | null> {
     if (!base64) return null;
-    const caminho = caminhoLivre(config.pastaSaida, nome);
-    await mkdir(dirname(caminho), { recursive: true });
-    await writeFile(caminho, Buffer.from(base64, 'base64'));
+    const caminho = caminhoLivre(pastaSaida, nome);
+    await gravar(caminho, Buffer.from(base64, 'base64'));
     return caminho;
   }
 
@@ -66,7 +63,7 @@ export function criarServicoDas(deps: {
   /** Cálculo local e simulação no SERPRO (indicadorTransmissao false): nada é transmitido. */
   async function previa(c: Competencia) {
     const calculo = await nfse.calcularDas(c);
-    const dados = await corpo(c, calculo.receitaMes, calculo.receitasAnteriores);
+    const dados = corpo(c, calculo.receitaMes, calculo.receitasAnteriores);
     const { declaracao } = await integra.declarar({
       ...dados,
       indicadorTransmissao: false,
