@@ -54,15 +54,11 @@ export function calcularDas(params: {
   receitasAnteriores: number[];
   perfil: PerfilSimples;
 }): CalculoDas {
-  const { pa, receitaMes, receitasAnteriores, perfil } = params;
-  const inicio = perfil.inicioAtividade;
-  const meses = inicio ? pa.ano * 12 + pa.mes - (inicio.ano * 12 + inicio.mes) : 12;
-  if (meses < 0) throw new Error('O período é anterior ao início de atividade do config.');
-  let rbt12: number;
-  if (meses === 0) rbt12 = receitaMes * 12;
-  else if (meses < 12) rbt12 = (somar(receitasAnteriores.slice(-meses)) / meses) * 12;
-  else rbt12 = somar(receitasAnteriores);
-  rbt12 = centavos(rbt12);
+  const { pa, receitaMes, perfil } = params;
+  const rbt12 = calcularRbt12({ ...params, inicioAtividade: perfil.inicioAtividade });
+  if (rbt12 === undefined) {
+    throw new Error('O período é anterior ao início de atividade do config.');
+  }
   if (rbt12 > TETO_SIMPLES) {
     throw new Error(
       `O RBT12 de ${rbt12} passa do teto do Simples (${TETO_SIMPLES}). Fale com o contador.`,
@@ -81,6 +77,24 @@ export function calcularDas(params: {
     valor: centavos(receitaMes * aliquotaEfetiva),
     vencimento: diaUtil(new Date(pa.ano, pa.mes, 20)),
   };
+}
+
+/**
+ * RBT12 de pa; no primeiro ano de atividade, proporcional (média dos meses de atividade × 12).
+ * undefined quando pa é anterior ao início de atividade.
+ */
+export function calcularRbt12(params: {
+  pa: Competencia;
+  receitaMes: number;
+  receitasAnteriores: number[];
+  inicioAtividade?: Competencia;
+}): number | undefined {
+  const { pa, receitaMes, receitasAnteriores, inicioAtividade: inicio } = params;
+  const meses = inicio ? pa.ano * 12 + pa.mes - (inicio.ano * 12 + inicio.mes) : 12;
+  if (meses < 0) return undefined;
+  if (meses === 0) return centavos(receitaMes * 12);
+  if (meses < 12) return centavos((somar(receitasAnteriores.slice(-meses)) / meses) * 12);
+  return centavos(somar(receitasAnteriores));
 }
 
 function somar(valores: number[]): number {
