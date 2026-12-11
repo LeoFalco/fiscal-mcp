@@ -200,15 +200,6 @@ test('emitir pergunta ao usuário com o resumo e o ambiente antes de transmitir'
   expect(primeira).toBe('Emitir NFS-e de R$ 5.000,00 para acme em 12/2026?');
   expect(segunda).toBe('Ambiente: Produção restrita (teste, sem validade)');
   expect(terceira).toBe('Tomador: ACME LTDA (99888777000100)');
-  for (const trecho of [
-    'Produção restrita',
-    '12/2026',
-    'ACME LTDA',
-    '99888777000100',
-    '5.000,00',
-  ]) {
-    expect(perguntas[0]).toContain(trecho);
-  }
   expect(fake.emittedChaves).toHaveLength(1);
 });
 
@@ -324,14 +315,31 @@ test('prévia avisa do certificado perto de vencer', async () => {
   expect(r.texto).toContain('Atenção: O certificado vence em 15 dias');
 });
 
-test('cadastrar cliente com apelido inválido é recusado', async () => {
-  const r = await texto('cadastrar_cliente', {
-    apelido: 'a/b',
-    cnpj: '11.444.777/0001-61',
-    nome: 'BETA',
-    valorPadrao: 10,
+test('cadastrar cliente com apelido inválido é recusado sem gravar', async () => {
+  const gravados: string[] = [];
+  const c = await conectar(
+    {},
+    {
+      configuracao: {
+        ...semConfig,
+        cadastrarCliente: async (apelido) => {
+          gravados.push(apelido);
+        },
+      },
+    },
+  );
+  const args = { cnpj: '11.444.777/0001-61', nome: 'BETA', valorPadrao: 10 };
+  const ruim = await c.callTool({
+    name: 'cadastrar_cliente',
+    arguments: { ...args, apelido: 'a/b' },
   });
-  expect(r.erro).toBe(true);
+  expect(ruim.isError).toBe(true);
+  const bom = await c.callTool({
+    name: 'cadastrar_cliente',
+    arguments: { ...args, apelido: 'beta' },
+  });
+  expect(bom.isError).toBeFalsy();
+  expect(gravados).toEqual(['beta']);
 });
 
 test('a prévia mostra o percentual de tributos do Simples', async () => {
