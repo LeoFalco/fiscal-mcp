@@ -33,11 +33,16 @@ import {
   type Config,
   resolverCliente,
 } from '../config.js';
-import type { NotaRegistrada, Registro } from '../estado.js';
+import type { ContadorDps, NotaRegistrada, Registro } from '../estado.js';
 import { type CalculoDas, calcularDas, calcularRbt12 } from '../simples.js';
 import { comTrava } from '../trava.js';
-import { cnpjDaChave, competenciaDaChave, dadosDaDps, numeroDaChave } from './chave.js';
-import { explicarRejeicao } from './mensagens.js';
+import {
+  cnpjDaChave,
+  competenciaDaChave,
+  dadosDaDps,
+  numeroDaChave,
+  numeroDaDps,
+} from './chave.js';
 
 export type ClienteNfse = Pick<
   NfseClient<'nt009'>,
@@ -92,11 +97,21 @@ export function criarServicoNfse(deps: {
   config: Config;
   registro: Registro;
   retryStore: RetryStore;
+  dpsCounter: ContadorDps;
   agora: () => Date;
   validadeCertificado: () => Promise<Date>;
   caminhoConfig: string;
 }) {
-  const { cliente, config, registro, retryStore, agora, validadeCertificado, caminhoConfig } = deps;
+  const {
+    cliente,
+    config,
+    registro,
+    retryStore,
+    dpsCounter,
+    agora,
+    validadeCertificado,
+    caminhoConfig,
+  } = deps;
   const trava = join(config.pastaEstado, 'emitir.lock');
 
   function dadosDaNota(nfse: NFSe): {
@@ -139,7 +154,7 @@ export function criarServicoNfse(deps: {
             /<chNFSe>([^<]{50})<\/chNFSe>/.exec(doc.xmlDocumento)?.[1] ?? doc.chaveAcesso;
           // Cancelada pelo portal, por substituição ou pelo município: deixa de bloquear a competência.
           if (cnpjDaChave(alvo) === config.emitente.cnpj) {
-            await registro.atualizar(alvo, { situacao: 'cancelada' });
+            await registro.atualizar(alvo, { situacao: 'cancelada', pdfPath: null });
           }
           continue;
         }
@@ -172,6 +187,14 @@ export function criarServicoNfse(deps: {
             origem: 'adn',
             situacao: 'autorizada-ilegivel',
           };
+        }
+        // Contador novo (outra máquina, pasta trocada) recomeçaria em 1 e a SEFIN recusa nDPS já usado.
+        const dps = numeroDaDps(doc.xmlDocumento);
+        if (dps) {
+          await dpsCounter.garantirMinimo(
+            { emitenteCnpj: config.emitente.cnpj, serie: dps.serie },
+            dps.nDPS,
+          );
         }
         await registro.adicionar(nota);
         await gravar(xmlPath, doc.xmlDocumento).catch(() => undefined);
@@ -304,7 +327,7 @@ export function criarServicoNfse(deps: {
     for (const item of await cliente.replayPendingEvents(retryStore)) {
       const chaveCancelada = cancelamentos.get(item.id);
       if (item.status === 'success' && chaveCancelada) {
-        await registro.atualizar(chaveCancelada, { situacao: 'cancelada' });
+        await registro.atualizar(chaveCancelada, { situacao: 'cancelada', pdfPath: null });
       } else if (item.status === 'success_emission') {
         const nfse = item.emission.nfse as NFSe;
         const dados = dadosDaNota(nfse);
@@ -365,7 +388,9 @@ export function criarServicoNfse(deps: {
           'Tente de novo em alguns minutos: o MCP reenvia a mesma DPS antes de qualquer nova.',
       );
     }
-    if (!mesmoAssim && (await existentes(c, cli.cnpj)).length > 0) {
+    // Sincroniza o ADN mesmo com mesmoAssim: o contador de nDPS se acerta por ele.
+    const jaExistentes = await existentes(c, cli.cnpj);
+    if (!mesmoAssim && jaExistentes.length > 0) {
       throw new Error(
         `Já existe NFS-e da competência ${rotulo} para ${cli.cnpj} (${cli.apelido}). ` +
           'Se a segunda nota é intencional, chame de novo com mesmoAssim: true.',
@@ -495,7 +520,8 @@ export function criarServicoNfse(deps: {
           mensagem: `A SEFIN não respondeu (${r.error.message}). O pedido de cancelamento ficou guardado para reenvio.`,
         };
       }
-      await registro.atualizar(chave, { situacao: 'cancelada' });
+      // O PDF de antes não tem a marca d'água: o baixar gera outro.
+      await registro.atualizar(chave, { situacao: 'cancelada', pdfPath: null });
       const xmlEvento = join(config.pastaEstado, 'xml', `${chave}-cancelamento.xml`);
       await gravar(xmlEvento, r.evento.xmlEvento).catch(() => undefined);
       return { status: 'cancelada' };
@@ -504,10 +530,12 @@ export function criarServicoNfse(deps: {
 
   /** PDF da nota: o que já está no disco ou um novo, gerado do XML que a SEFIN devolve. */
   async function baixar(chave: string): Promise<{ pdfPath: string; nota: NotaRegistrada }> {
+    // Sincroniza antes: um cancelamento feito no portal zera o pdfPath de antes da marca d'água.
+    await sincronizarAdn();
     const nota = await notaDoEmitente(chave);
     const cancelada = nota.situacao === 'cancelada';
-    // O PDF no disco é de antes do cancelamento e não tem a marca d'água.
-    if (!cancelada && nota.pdfPath && existsSync(nota.pdfPath)) {
+    // Cancelar zera o pdfPath: PDF guardado de nota cancelada já saiu com a marca d'água.
+    if (nota.pdfPath && existsSync(nota.pdfPath)) {
       return { pdfPath: nota.pdfPath, nota };
     }
     const { xmlNfse, nfse } = await cliente.fetchByChave(chave);
@@ -683,4 +711,9 @@ export function caminhoLivre(pasta: string, nome: string): string {
     const p = join(pasta, i === 1 ? nome : `${base} (${i})${ext}`);
     if (!existsSync(p)) return p;
   }
+}
+
+function explicarRejeicao(e: ReceitaRejectionError): string {
+  const complemento = e.complemento ? ` (${e.complemento})` : '';
+  return `Rejeitada pela SEFIN [${e.codigo}]: ${e.descricao}${complemento}`;
 }

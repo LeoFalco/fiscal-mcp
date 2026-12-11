@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { escreverJsonAtomico } from './estado.js';
+import { escreverJsonAtomico, filaDe } from './estado.js';
 
 /** O JSON não passa por shell, então ~ chegaria literal e viraria uma pasta chamada "~". */
 const caminho = z
@@ -99,25 +99,30 @@ const ANINHADOS = ['emitente', 'servico', 'simples', 'integraContador'] as const
  * Cria ou atualiza o config com os campos dados; os objetos aninhados mesclam campo a campo e
  * clientes não mudam aqui. Valida o arquivo inteiro antes de gravar.
  */
-export async function configurarEmpresa(caminho: string, campos: CamposEmpresa): Promise<Config> {
-  let bruto: Record<string, unknown> = {};
-  try {
-    bruto = JSON.parse(await readFile(caminho, 'utf8'));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw new Error(`Não consegui ler a configuração em ${caminho}: ${(e as Error).message}`);
+export function configurarEmpresa(caminho: string, campos: CamposEmpresa): Promise<Config> {
+  // Ferramentas em paralelo leriam o mesmo config e a última escrita apagaria a outra.
+  // shortcut: só serializa dentro do processo; duas sessões cadastrando juntas ainda perdem uma
+  // escrita, usar a trava de src/trava.ts se isso aparecer.
+  return filaDe(caminho)(async () => {
+    let bruto: Record<string, unknown> = {};
+    try {
+      bruto = JSON.parse(await readFile(caminho, 'utf8'));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new Error(`Não consegui ler a configuração em ${caminho}: ${(e as Error).message}`);
+      }
     }
-  }
-  const { clientes: _ignorado, ...resto } = campos;
-  const atualizado: Record<string, unknown> = { ...bruto, ...resto };
-  for (const k of ANINHADOS) {
-    const antes = bruto[k];
-    const novo = resto[k];
-    if (novo && antes && typeof antes === 'object') atualizado[k] = { ...antes, ...novo };
-  }
-  const valido = validarConfig(atualizado, caminho);
-  await escreverJsonAtomico(caminho, atualizado);
-  return valido;
+    const { clientes: _ignorado, ...resto } = campos;
+    const atualizado: Record<string, unknown> = { ...bruto, ...resto };
+    for (const k of ANINHADOS) {
+      const antes = bruto[k];
+      const novo = resto[k];
+      if (novo && antes && typeof antes === 'object') atualizado[k] = { ...antes, ...novo };
+    }
+    const valido = validarConfig(atualizado, caminho);
+    await escreverJsonAtomico(caminho, atualizado);
+    return valido;
+  });
 }
 
 function validarConfig(bruto: unknown, caminho: string): Config {
@@ -167,17 +172,19 @@ export async function adicionarCliente(
   apelido: string,
   novo: ClienteNovo,
 ): Promise<void> {
-  const bruto = JSON.parse(await readFile(caminho, 'utf8')) as {
-    clientes?: Record<string, unknown>;
-  };
-  if (bruto.clientes && Object.hasOwn(bruto.clientes, apelido)) {
-    throw new Error(`O cliente "${apelido}" já está no config.`);
-  }
-  const atualizado = { ...bruto, clientes: { ...bruto.clientes, [apelido]: novo } };
-  const valido = validarConfig(atualizado, caminho);
-  await escreverJsonAtomico(caminho, atualizado);
-  const cliente = valido.clientes[apelido];
-  if (cliente) cfg.clientes[apelido] = cliente;
+  return filaDe(caminho)(async () => {
+    const bruto = JSON.parse(await readFile(caminho, 'utf8')) as {
+      clientes?: Record<string, unknown>;
+    };
+    if (bruto.clientes && Object.hasOwn(bruto.clientes, apelido)) {
+      throw new Error(`O cliente "${apelido}" já está no config.`);
+    }
+    const atualizado = { ...bruto, clientes: { ...bruto.clientes, [apelido]: novo } };
+    const valido = validarConfig(atualizado, caminho);
+    await escreverJsonAtomico(caminho, atualizado);
+    const cliente = valido.clientes[apelido];
+    if (cliente) cfg.clientes[apelido] = cliente;
+  });
 }
 
 export function resolverCliente(cfg: Config, apelido?: string): ClienteResolvido {

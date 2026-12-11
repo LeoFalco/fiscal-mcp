@@ -31,3 +31,9 @@ export function dadosDaDps(
     tomadorCnpj: t?.[1] ?? null,
   };
 }
+
+/** Série e nDPS da DPS embutida na nota, legível mesmo quando o resto do XML não é. */
+export function numeroDaDps(xml: string): { serie: string; nDPS: number } | undefined {
+  const m = /<serie>(\d+)<\/serie>\s*<nDPS>(\d+)<\/nDPS>/.exec(xml);
+  return m?.[1] && m[2] ? { serie: m[1], nDPS: Number(m[2]) } : undefined;
+}
