@@ -1,4 +1,4 @@
-import type { Competencia } from './competencia.js';
+import { type Competencia, indiceMes } from './competencia.js';
 
 export const ANEXOS = ['III', 'V'] as const;
 export type Anexo = (typeof ANEXOS)[number];
@@ -73,8 +73,9 @@ export function calcularDas(params: {
   }
   const fatorR = rbt12 > 0 ? (perfil.folhaMensal * 12) / rbt12 : 0;
   const anexo: Anexo = perfil.anexo === 'V' && fatorR >= FATOR_R_MINIMO ? 'III' : perfil.anexo;
-  const faixas = TABELAS[anexo];
-  const [, nominal, deduzir] = faixas.find(([teto]) => rbt12 <= teto) ?? faixas[0] ?? [0, 0, 0];
+  const faixa = TABELAS[anexo].find(([teto]) => rbt12 <= teto);
+  if (!faixa) throw new Error(`Sem faixa do Anexo ${anexo} para RBT12 de ${rbt12}.`);
+  const [, nominal, deduzir] = faixa;
   const aliquotaEfetiva = rbt12 > 0 ? (rbt12 * nominal - deduzir) / rbt12 : nominal;
   return {
     rbt12,
@@ -97,7 +98,7 @@ export function calcularRbt12(params: {
   inicioAtividade?: Competencia;
 }): number | undefined {
   const { pa, receitaMes, receitasAnteriores, inicioAtividade: inicio } = params;
-  const meses = inicio ? pa.ano * 12 + pa.mes - (inicio.ano * 12 + inicio.mes) : 12;
+  const meses = inicio ? indiceMes(pa) - indiceMes(inicio) : 12;
   if (meses < 0) return undefined;
   if (meses === 0) return centavos(receitaMes * 12);
   if (meses < 12) return centavos((somar(receitasAnteriores.slice(-meses)) / meses) * 12);

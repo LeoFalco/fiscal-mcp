@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { mesesAnteriores } from '../src/competencia.js';
 import { criarServicoDas } from '../src/das.js';
 import { criarIntegraContador, type DadosDeclaracao } from '../src/integra.js';
 import type { PerfilSimples } from '../src/simples.js';
@@ -49,7 +50,10 @@ function montar(perfil: PerfilSimples = { anexo: 'V', folhaMensal: 3000 }) {
       },
     }),
   };
-  const anteriores = Array.from({ length: 12 }, (_, i) => 1000 * (i + 1));
+  const meses = mesesAnteriores(nov).map((competencia, i) => ({
+    competencia,
+    receita: 1000 * (i + 1),
+  }));
   const das = criarServicoDas({
     nfse: {
       calcularDas: async () => ({
@@ -60,7 +64,7 @@ function montar(perfil: PerfilSimples = { anexo: 'V', folhaMensal: 3000 }) {
         valor: 600,
         vencimento: new Date(2026, 11, 20),
         receitaMes: 10_000,
-        receitasAnteriores: anteriores,
+        meses,
       }),
     },
     perfil,

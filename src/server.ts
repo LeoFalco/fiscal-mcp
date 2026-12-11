@@ -12,10 +12,12 @@ import {
 } from './competencia.js';
 import {
   AMBIENTES,
+  APELIDO,
   type CamposEmpresa,
   type ClienteNovo,
   type Config,
   ConfigInvalida,
+  REGRA_APELIDO,
 } from './config.js';
 import type { ServicoDas } from './das.js';
 import { numeroDaChave } from './nfse/chave.js';
@@ -196,9 +198,9 @@ export function criarServidor(deps: {
   async function folhaSugerida(): Promise<number | undefined> {
     try {
       const f = await servico().faturamento(mesAnterior(agora()));
-      const meses = f.meses.filter((m) => m.total > 0);
+      const meses = f.meses.filter((m) => m.receita > 0);
       if (!meses.length) return undefined;
-      return folhaMinimaParaAnexoIII(meses.reduce((s, m) => s + m.total, 0) / meses.length);
+      return folhaMinimaParaAnexoIII(meses.reduce((s, m) => s + m.receita, 0) / meses.length);
     } catch {
       return undefined;
     }
@@ -350,13 +352,14 @@ export function criarServidor(deps: {
     ({ competencia: texto, cliente }) =>
       responder(async () => {
         const c = competencia(texto);
-        const { notas, total } = await servico().listar(c, cliente);
+        const s = servico();
+        const { notas, total } = await s.listar(c, cliente);
         const cabecalho = `${notas.length} ${notas.length === 1 ? 'nota' : 'notas'} em ${formatarCompetencia(c)}, total ${reais(total)} (sem as canceladas).`;
         return comAviso([
           cabecalho,
           ...notas.map(
             (n) =>
-              `- ${reais(n.valor)} para ${servico().nomeDoTomador(n.tomadorCnpj)}, chave ${n.chaveAcesso} (${n.origem}${n.situacao === 'cancelada' ? ', cancelada' : ''}${n.pdfPath ? `, PDF ${n.pdfPath}` : ''})`,
+              `- ${reais(n.valor)} para ${s.nomeDoTomador(n.tomadorCnpj)}, chave ${n.chaveAcesso} (${n.origem}${n.situacao === 'cancelada' ? ', cancelada' : ''}${n.pdfPath ? `, PDF ${n.pdfPath}` : ''})`,
           ),
         ]);
       }),
@@ -440,7 +443,7 @@ export function criarServidor(deps: {
         });
         return comAviso([
           `RBT12 para o DAS de ${formatarCompetencia(c)}: ${reais(f.rbt12)}`,
-          ...f.meses.map((m) => `- ${formatarCompetencia(m.competencia)}: ${reais(m.total)}`),
+          ...f.meses.map((m) => `- ${formatarCompetencia(m.competencia)}: ${reais(m.receita)}`),
           `Acumulado de ${c.ano} até ${formatarCompetencia(c)}: ${reais(f.ano)}, ${pct}% do teto de ${reais(TETO_SIMPLES)}.`,
           ...(f.ilegiveis > 0
             ? [
@@ -460,10 +463,7 @@ export function criarServidor(deps: {
       inputSchema: {
         apelido: z
           .string()
-          .regex(
-            /^[a-z0-9][\w-]*$/i,
-            'letras, números, hífen e sublinhado, começando por letra ou número',
-          )
+          .regex(APELIDO, REGRA_APELIDO)
           .describe('Nome curto usado nas chamadas e no nome do PDF, por exemplo acme'),
         cnpj: z
           .string()
@@ -605,7 +605,7 @@ export function criarServidor(deps: {
         if (confirmar) exigirConfirmacaoNaTela();
         const d = das();
         const p = await d.previa(c);
-        const demo = p.ambiente === 'demonstracao';
+        const demo = d.ambiente === 'demonstracao';
         const linhas = [
           `Transmitir a declaração do PGDAS-D de ${formatarCompetencia(c)}: receita ${reais(p.calculo.receitaMes)}, DAS ${reais(p.totalSerpro)}?`,
           `Ambiente: ${demo ? 'demonstração do SERPRO (dados fictícios, sem validade)' : 'produção'}`,
