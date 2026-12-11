@@ -13,7 +13,7 @@ export interface DadosCnpj {
 export type ConsultarCnpj = (cnpj: string) => Promise<DadosCnpj>;
 
 // TI e consultoria: Anexo V, que o fator R leva ao III (LC 123, art. 18, §5-I e §5-M).
-// shortcut: só os CNAEs de TI e consultoria; outros ficam sem sugestão, ampliar se aparecer usuário de outra área.
+// shortcut: só TI, consultoria e reparação; outros CNAEs ficam sem sugestão, ampliar se aparecer usuário de outra área.
 const CNAES_ANEXO_V = new Set([
   '6201501',
   '6201502',
@@ -25,6 +25,9 @@ const CNAES_ANEXO_V = new Set([
   '6319400',
   '7020400',
 ]);
+
+// Reparação de equipamentos de informática e comunicação: Anexo III direto, sem fator R.
+const CNAES_ANEXO_III = new Set(['9511800', '9512600']);
 
 /** Interpreta a resposta da BrasilAPI (api/cnpj/v1); separada do fetch para ser testável. */
 export function lerBrasilApi(j: Record<string, unknown>, agora: Date): DadosCnpj {
@@ -39,7 +42,13 @@ export function lerBrasilApi(j: Record<string, unknown>, agora: Date): DadosCnpj
     optanteSimples: typeof j.opcao_pelo_simples === 'boolean' ? j.opcao_pelo_simples : undefined,
     cnae,
     inicioAtividade: recente ? inicio.slice(0, 7) : undefined,
-    anexo: cnae && CNAES_ANEXO_V.has(cnae) ? 'V' : undefined,
+    anexo: !cnae
+      ? undefined
+      : CNAES_ANEXO_V.has(cnae)
+        ? 'V'
+        : CNAES_ANEXO_III.has(cnae)
+          ? 'III'
+          : undefined,
   };
 }
 

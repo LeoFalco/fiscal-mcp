@@ -24,4 +24,5 @@ test('lerBrasilApi tira município, anexo pelo CNAE e início só de empresa com
   const antiga = lerBrasilApi({ cnae_fiscal: 4711302, data_inicio_atividade: '2021-06-01' }, agora);
   expect(antiga.anexo).toBeUndefined();
   expect(antiga.inicioAtividade).toBeUndefined();
+  expect(lerBrasilApi({ cnae_fiscal: 9511800 }, agora).anexo).toBe('III');
 });
