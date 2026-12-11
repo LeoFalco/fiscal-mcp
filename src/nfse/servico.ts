@@ -34,7 +34,7 @@ import {
   resolverCliente,
 } from '../config.js';
 import type { NotaRegistrada, Registro } from '../estado.js';
-import { type CalculoDas, calcularDas } from '../simples.js';
+import { type CalculoDas, calcularDas, calcularRbt12 } from '../simples.js';
 import { comTrava } from '../trava.js';
 import { cnpjDaChave, competenciaDaChave, dadosDaDps, numeroDaChave } from './chave.js';
 import { explicarRejeicao } from './mensagens.js';
@@ -599,18 +599,26 @@ export function criarServicoNfse(deps: {
   async function faturamento(c: Competencia) {
     await sincronizarAdn();
     const validas = (await registro.todas()).filter((n) => n.situacao !== 'cancelada');
-    const meses = Array.from({ length: 12 }, (_, i) => {
-      const m = competenciaDeData(new Date(c.ano, c.mes - 13 + i, 1));
-      return {
-        competencia: m,
-        total: somar(validas.filter((n) => mesmaCompetencia(n.competencia, m))),
-      };
-    });
+    const r = await receitas(c);
+    const meses = mesesAnteriores(c).map((competencia, i) => ({
+      competencia,
+      total: r.anteriores[i] ?? 0,
+    }));
     const naJanela = (n: NotaRegistrada) =>
       meses.some((m) => mesmaCompetencia(m.competencia, n.competencia));
+    // O mesmo RBT12 do DAS; antes do início de atividade, a soma simples.
+    const rbt12 =
+      (config.simples
+        ? calcularRbt12({
+            pa: c,
+            receitaMes: r.mes,
+            receitasAnteriores: r.anteriores,
+            inicioAtividade: config.simples.inicioAtividade,
+          })
+        : undefined) ?? meses.reduce((s, m) => s + m.total, 0);
     return {
       meses,
-      rbt12: meses.reduce((s, m) => s + m.total, 0),
+      rbt12,
       ilegiveis: validas.filter((n) => n.situacao === 'autorizada-ilegivel' && naJanela(n)).length,
       ano: somar(validas.filter((n) => n.competencia.ano === c.ano && n.competencia.mes <= c.mes)),
     };

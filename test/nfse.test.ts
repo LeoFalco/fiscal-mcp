@@ -549,6 +549,21 @@ test('faturamento soma os 12 meses anteriores e o ano, sem canceladas', async ()
   expect(f.ano).toBe(6000);
 });
 
+test('no primeiro ano o RBT12 do faturamento é o proporcional, o mesmo do DAS', async () => {
+  cfg.simples = { anexo: 'III', folhaMensal: 0, inicioAtividade: { ano: 2026, mes: 6 } };
+  // 10 mil por mês de jun a dez/2026: 6 meses antes de dez, RBT12 proporcional de 120 mil.
+  semearAdn(
+    [6, 7, 8, 9, 10, 11, 12].map((mes) => {
+      const mm = String(mes).padStart(2, '0');
+      return notaDoPortal(chave(mes, undefined, `26${mm}`), 10_000, `2026-${mm}-10`);
+    }),
+  );
+  const s = montar();
+  const f = await s.faturamento(dez);
+  expect(f.rbt12).toBe(120_000);
+  expect(f.rbt12).toBe((await s.calcularDas(dez)).rbt12);
+});
+
 test('aviso do certificado: vencido, perto de vencer e longe', async () => {
   validade = new Date('2027-06-01T00:00:00-03:00');
   expect(await montar().avisoCertificado()).toBeUndefined();
