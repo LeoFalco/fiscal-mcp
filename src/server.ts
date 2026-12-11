@@ -120,6 +120,84 @@ export function criarServidor(
     return decisao.action === 'accept';
   }
 
+  /**
+   * Sem perfil do Simples a nota sai com percentual fixo: o anexo e a folha vêm de um formulário
+   * na tela, preenchido pelo usuário. Quem manda percentualTributosSN na chamada escolheu o fixo.
+   */
+  async function configurarComSimples(campos: CamposEmpresa): Promise<Config> {
+    if (!configurar) throw new Error('configurar_empresa indisponível.');
+    const perguntar =
+      !campos.simples && campos.percentualTributosSN === undefined && aceitaFormulario();
+    let gravado: Config | undefined;
+    try {
+      gravado = await configurar(campos);
+      if (gravado.simples || !perguntar) return gravado;
+    } catch (e) {
+      // Só o Simples faltando: com outro campo errado, o formulário só atrasaria o erro.
+      if (!perguntar || !/: simples: informe simples[^;]*$/.test((e as Error).message)) throw e;
+    }
+    try {
+      const simples = await perguntarSimples();
+      if (simples) return await configurar({ ...campos, simples });
+      if (gravado) return gravado;
+      throw new Error(
+        'Sem o perfil do Simples, informe percentualTributosSN (percentual fixo na nota). Nada foi gravado.',
+      );
+    } catch (e) {
+      if (!gravado) throw e;
+      // O resto já foi gravado: o erro do formulário não pode parecer que nada foi salvo.
+      throw new Error(
+        `Configuração gravada, mas o perfil do Simples não: ${(e as Error).message}. A nota segue com o percentual fixo.`,
+      );
+    }
+  }
+
+  /** elicitation vazio é formulário; cliente só com url não mostra o formulário. */
+  function aceitaFormulario(): boolean {
+    const e = servidor.server.getClientCapabilities()?.elicitation;
+    return Boolean(e && (e.form || !e.url));
+  }
+
+  async function perguntarSimples(): Promise<CamposEmpresa['simples']> {
+    const r = await servidor.server.elicitInput({
+      message:
+        'Perfil do Simples: anexo e folha mensal dão a alíquota efetiva da nota e o DAS.\n' +
+        'Sem eles, a nota sai com o percentual fixo do config.',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          anexo: {
+            type: 'string',
+            title: 'Anexo',
+            oneOf: [
+              { const: 'III', title: 'III' },
+              { const: 'V', title: 'V (fator R decide entre III e V)' },
+            ],
+          },
+          folhaMensal: {
+            type: 'number',
+            title: 'Folha mensal (R$)',
+            description: 'Pró-labore mais salários com encargos, por mês',
+            minimum: 0,
+          },
+          inicioAtividade: {
+            type: 'string',
+            title: 'Início da atividade',
+            description: 'AAAA-MM, por exemplo 2025-03; só se a empresa tem menos de 1 ano',
+          },
+        },
+        required: ['anexo', 'folhaMensal'],
+      },
+    });
+    if (r.action !== 'accept' || !r.content) return undefined;
+    const { anexo, folhaMensal, inicioAtividade } = r.content as Record<string, string | number>;
+    return {
+      anexo: anexo as 'III' | 'V',
+      folhaMensal: Number(folhaMensal),
+      ...(inicioAtividade ? { inicioAtividade: String(inicioAtividade) } : {}),
+    };
+  }
+
   servidor.registerTool(
     'emitir_nfse',
     {
@@ -393,7 +471,7 @@ export function criarServidor(
       },
       (campos) =>
         responder(async () => {
-          const c = await configurar(campos as CamposEmpresa);
+          const c = await configurarComSimples(campos as CamposEmpresa);
           const linhas = [
             'Configuração gravada.',
             `Emitente: ${c.emitente.cnpj}, município ${c.emitente.codMunicipio}`,

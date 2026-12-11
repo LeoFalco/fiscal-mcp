@@ -16,6 +16,7 @@ let cliente: Client;
 let fake: NfseClientFake<'nt009'>;
 let resposta: 'accept' | 'decline' | 'cancel';
 let perguntas: string[];
+let conteudo: Record<string, string | number> | undefined;
 let pasta: string;
 let validade: Date;
 
@@ -28,7 +29,7 @@ function clienteMcp(responde = true): Client {
   if (responde) {
     c.setRequestHandler(ElicitRequestSchema, async (req) => {
       perguntas.push(req.params.message);
-      return { action: resposta };
+      return { action: resposta, ...(conteudo ? { content: conteudo } : {}) };
     });
   }
   return c;
@@ -37,6 +38,7 @@ function clienteMcp(responde = true): Client {
 beforeEach(async () => {
   resposta = 'accept';
   perguntas = [];
+  conteudo = undefined;
   validade = new Date('2027-06-01T00:00:00-03:00');
   pasta = mkdtempSync(join(tmpdir(), 'srv-'));
   const cfg: Config = {
@@ -367,6 +369,54 @@ test('sem config, as ferramentas pedem o configurar_empresa; configurado, funcio
   const depois = await chamar('configurar_empresa', { simples: { folhaMensal: 0 } });
   expect(depois.erro).toBe(false);
   expect(JSON.parse(readFileSync(caminho, 'utf8')).simples).toEqual({ anexo: 'V', folhaMensal: 0 });
+});
+
+test('configurar_empresa sem perfil do Simples pede anexo e folha num formulário na tela', async () => {
+  const { configurarEmpresa } = await import('../src/config.js');
+  const caminho = join(pasta, 'form', 'config.json');
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await criarServidor(
+    () => ({ avisoCertificado: async () => undefined }) as unknown as ServicoNfse,
+    () => new Date('2026-12-10T15:00:00-03:00'),
+    (campos) => configurarEmpresa(caminho, campos),
+  ).connect(a);
+  const c = clienteMcp();
+  await c.connect(b);
+  const chamar = async (args: Record<string, unknown>) => {
+    const r = await c.callTool({ name: 'configurar_empresa', arguments: args });
+    return { erro: r.isError === true, texto: (r.content as { text: string }[])[0]?.text ?? '' };
+  };
+  const base = {
+    certificado: '/tmp/cert.p12',
+    pastaSaida: '/tmp/notas',
+    emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
+    servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'SERVIÇOS' },
+  };
+
+  resposta = 'decline';
+  const recusou = await chamar(base);
+  expect(recusou.erro).toBe(true);
+  expect(recusou.texto).toContain('percentualTributosSN');
+  expect(() => readFileSync(caminho)).toThrow();
+
+  perguntas = [];
+  const fixo = await chamar({ ...base, percentualTributosSN: 6 });
+  expect(fixo.texto).toContain('6,00% fixo');
+  expect(perguntas).toEqual([]);
+
+  // Config com percentual fixo: o formulário aparece, e um erro nele não esconde o que foi gravado.
+  resposta = 'accept';
+  conteudo = { anexo: 'V', folhaMensal: 4500, inicioAtividade: '03/2025' };
+  const errado = await chamar({ pastaSaida: '/tmp/outra' });
+  expect(errado.texto).toContain('Configuração gravada, mas o perfil do Simples não');
+  const lido = () => JSON.parse(readFileSync(caminho, 'utf8'));
+  expect(lido().pastaSaida).toBe('/tmp/outra');
+  expect(lido().simples).toBeUndefined();
+
+  conteudo = { anexo: 'V', folhaMensal: 4500 };
+  const ok = await chamar({});
+  expect(ok.texto).toContain('Anexo V');
+  expect(lido().simples).toEqual({ anexo: 'V', folhaMensal: 4500 });
 });
 
 function servidorComDas(das: Partial<ServicoDas>) {
