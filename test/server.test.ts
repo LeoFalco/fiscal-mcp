@@ -17,6 +17,7 @@ let fake: NfseClientFake<'nt009'>;
 let resposta: 'accept' | 'decline' | 'cancel';
 let perguntas: string[];
 let conteudo: Record<string, string | number> | undefined;
+let esquemas: unknown[];
 let pasta: string;
 let validade: Date;
 
@@ -29,6 +30,7 @@ function clienteMcp(responde = true): Client {
   if (responde) {
     c.setRequestHandler(ElicitRequestSchema, async (req) => {
       perguntas.push(req.params.message);
+      if ('requestedSchema' in req.params) esquemas.push(req.params.requestedSchema);
       return { action: resposta, ...(conteudo ? { content: conteudo } : {}) };
     });
   }
@@ -39,6 +41,7 @@ beforeEach(async () => {
   resposta = 'accept';
   perguntas = [];
   conteudo = undefined;
+  esquemas = [];
   validade = new Date('2027-06-01T00:00:00-03:00');
   pasta = mkdtempSync(join(tmpdir(), 'srv-'));
   const cfg: Config = {
@@ -376,9 +379,21 @@ test('configurar_empresa sem perfil do Simples pede anexo e folha num formulári
   const caminho = join(pasta, 'form', 'config.json');
   const [a, b] = InMemoryTransport.createLinkedPair();
   await criarServidor(
-    () => ({ avisoCertificado: async () => undefined }) as unknown as ServicoNfse,
+    () =>
+      ({
+        avisoCertificado: async () => undefined,
+        faturamento: async () => ({
+          meses: [{ total: 10_000 }, { total: 0 }, { total: 14_000 }],
+        }),
+      }) as unknown as ServicoNfse,
     () => new Date('2026-12-10T15:00:00-03:00'),
     (campos) => configurarEmpresa(caminho, campos),
+    async () => ({
+      razaoSocial: 'EMPRESA TESTE LTDA',
+      codMunicipio: '3550308',
+      cnae: '6201501',
+      anexo: 'V',
+    }),
   ).connect(a);
   const c = clienteMcp();
   await c.connect(b);
@@ -389,7 +404,7 @@ test('configurar_empresa sem perfil do Simples pede anexo e folha num formulári
   const base = {
     certificado: '/tmp/cert.p12',
     pastaSaida: '/tmp/notas',
-    emitente: { cnpj: '11222333000181', codMunicipio: '3550308' },
+    emitente: { cnpj: '11222333000181' },
     servico: { cTribNac: '010101', cNBS: '115025000', descricao: 'SERVIÇOS' },
   };
 
@@ -410,6 +425,12 @@ test('configurar_empresa sem perfil do Simples pede anexo e folha num formulári
   const errado = await chamar({ pastaSaida: '/tmp/outra' });
   expect(errado.texto).toContain('Configuração gravada, mas o perfil do Simples não');
   const lido = () => JSON.parse(readFileSync(caminho, 'utf8'));
+  // Município veio do CNPJ; anexo do CNAE; folha 28% da média dos meses com nota (12.000).
+  expect(lido().emitente.codMunicipio).toBe('3550308');
+  expect(esquemas.at(-1)).toMatchObject({
+    properties: { anexo: { default: 'V' }, folhaMensal: { default: 3360 } },
+  });
+  expect(perguntas.at(-1)).toContain('EMPRESA TESTE LTDA, CNAE 6201501');
   expect(lido().pastaSaida).toBe('/tmp/outra');
   expect(lido().simples).toBeUndefined();
 

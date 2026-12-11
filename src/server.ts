@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { JustificativaCancelamento } from 'open-nfse';
 import { z } from 'zod';
+import { type ConsultarCnpj, consultarBrasilApi, type DadosCnpj } from './cnpj.js';
 import {
   type Competencia,
   competenciaDeData,
@@ -75,6 +76,7 @@ export function criarServidor(
   fonte: Servicos | (() => Servicos),
   agora: () => Date = () => new Date(),
   configurar?: Configurar,
+  consultarCnpj: ConsultarCnpj = consultarBrasilApi,
 ): McpServer {
   const servidor = new McpServer({ name: 'fiscal-mcp', version: versao });
   const servico = () => (typeof fonte === 'function' ? fonte() : fonte);
@@ -121,11 +123,28 @@ export function criarServidor(
   }
 
   /**
-   * Sem perfil do Simples a nota sai com percentual fixo: o anexo e a folha vêm de um formulário
-   * na tela, preenchido pelo usuário. Quem manda percentualTributosSN na chamada escolheu o fixo.
+   * Sem perfil do Simples a nota sai com percentual fixo. O CNPJ, pela BrasilAPI, dá o município e
+   * sugere anexo e início de atividade; o formulário vem preenchido e o usuário confirma ou corrige.
+   * Quem manda percentualTributosSN na chamada escolheu o fixo.
    */
   async function configurarComSimples(campos: CamposEmpresa): Promise<Config> {
     if (!configurar) throw new Error('configurar_empresa indisponível.');
+    const consultas = new Map<string, Promise<DadosCnpj>>();
+    // Sem a consulta o onboarding segue: o usuário preenche o que faltar.
+    const dados = (cnpj: string) => {
+      if (!consultas.has(cnpj))
+        consultas.set(
+          cnpj,
+          consultarCnpj(cnpj).catch(() => ({})),
+        );
+      return consultas.get(cnpj) as Promise<DadosCnpj>;
+    };
+    const cnpj = campos.emitente?.cnpj;
+    if (cnpj && !campos.emitente?.codMunicipio) {
+      const { codMunicipio } = await dados(cnpj);
+      if (codMunicipio)
+        campos = { ...campos, emitente: { ...campos.emitente, cnpj, codMunicipio } };
+    }
     const perguntar =
       !campos.simples && campos.percentualTributosSN === undefined && aceitaFormulario();
     let gravado: Config | undefined;
@@ -137,7 +156,8 @@ export function criarServidor(
       if (!perguntar || !/: simples: informe simples[^;]*$/.test((e as Error).message)) throw e;
     }
     try {
-      const simples = await perguntarSimples();
+      const doCnpj = await dados(cnpj ?? (gravado as Config).emitente.cnpj);
+      const simples = await perguntarSimples(doCnpj, gravado ? await folhaSugerida() : undefined);
       if (simples) return await configurar({ ...campos, simples });
       if (gravado) return gravado;
       throw new Error(
@@ -152,17 +172,42 @@ export function criarServidor(
     }
   }
 
+  /** 28% da média faturada nos 12 meses: o mínimo do fator R para o Anexo III. Sem notas, nada. */
+  async function folhaSugerida(): Promise<number | undefined> {
+    try {
+      const h = agora();
+      const f = await servico().faturamento(
+        competenciaDeData(new Date(h.getFullYear(), h.getMonth() - 1, 1)),
+      );
+      const meses = f.meses.filter((m) => m.total > 0);
+      if (!meses.length) return undefined;
+      const media = meses.reduce((s, m) => s + m.total, 0) / meses.length;
+      return Math.ceil((media * 28) / 1000) * 10;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** elicitation vazio é formulário; cliente só com url não mostra o formulário. */
   function aceitaFormulario(): boolean {
     const e = servidor.server.getClientCapabilities()?.elicitation;
     return Boolean(e && (e.form || !e.url));
   }
 
-  async function perguntarSimples(): Promise<CamposEmpresa['simples']> {
+  async function perguntarSimples(
+    d: DadosCnpj,
+    folha: number | undefined,
+  ): Promise<CamposEmpresa['simples']> {
+    const daReceita = d.razaoSocial
+      ? `${d.razaoSocial}, CNAE ${d.cnae ?? '?'}${d.optanteSimples === false ? ': a Receita não mostra opção pelo Simples' : ''}`
+      : 'CNPJ não consultado: preencha tudo';
     const r = await servidor.server.elicitInput({
       message:
-        'Perfil do Simples: anexo e folha mensal dão a alíquota efetiva da nota e o DAS.\n' +
-        'Sem eles, a nota sai com o percentual fixo do config.',
+        'Perfil do Simples: confira o anexo e a folha; dão a alíquota da nota e o DAS.\n' +
+        `${daReceita}.\n` +
+        (folha !== undefined
+          ? 'Folha sugerida: 28% da média faturada, o mínimo para o Anexo III. Ponha o seu pró-labore.'
+          : 'Sem o perfil, a nota sai com o percentual fixo do config.'),
       requestedSchema: {
         type: 'object',
         properties: {
@@ -173,17 +218,20 @@ export function criarServidor(
               { const: 'III', title: 'III' },
               { const: 'V', title: 'V (fator R decide entre III e V)' },
             ],
+            ...(d.anexo ? { default: d.anexo } : {}),
           },
           folhaMensal: {
             type: 'number',
             title: 'Folha mensal (R$)',
             description: 'Pró-labore mais salários com encargos, por mês',
             minimum: 0,
+            ...(folha !== undefined ? { default: folha } : {}),
           },
           inicioAtividade: {
             type: 'string',
             title: 'Início da atividade',
             description: 'AAAA-MM, por exemplo 2025-03; só se a empresa tem menos de 1 ano',
+            ...(d.inicioAtividade ? { default: d.inicioAtividade } : {}),
           },
         },
         required: ['anexo', 'folhaMensal'],
@@ -432,7 +480,12 @@ export function criarServidor(
           emitente: z
             .object({
               cnpj: z.string().optional().describe('CNPJ da empresa, só dígitos'),
-              codMunicipio: z.string().optional().describe('Código IBGE do município, 7 dígitos'),
+              codMunicipio: z
+                .string()
+                .optional()
+                .describe(
+                  'Código IBGE do município, 7 dígitos; sem ele, vem do CNPJ pela BrasilAPI',
+                ),
             })
             .optional(),
           servico: z
