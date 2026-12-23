@@ -24,6 +24,14 @@ const servico = z.object({
   cTribNac: z.string().min(1),
   cNBS: z.string().min(1),
   descricao: z.string().min(1),
+  /** Classificação IBS/CBS (NT 009) declarada na DPS quando o prazo do serviço chega. */
+  ibsCbs: z
+    .object({
+      CST: z.string().regex(/^\d{3}$/, 'CST com 3 dígitos'),
+      cClassTrib: z.string().regex(/^\d{6}$/, 'cClassTrib com 6 dígitos'),
+      cIndOp: z.string().regex(/^\d{6}$/, 'cIndOp com 6 dígitos').optional(),
+    })
+    .optional(),
 });
 
 const cliente = z.object({

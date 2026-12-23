@@ -27,6 +27,7 @@ import {
   mesmaCompetencia,
 } from '../competencia.js';
 import { type ClienteResolvido, type Config, resolverCliente } from '../config.js';
+import { ibsCbsDevido, inicioObrigatoriedadeIbsCbs, montarIbsCbs } from '../ibs-cbs.js';
 import type { ContadorDps, NotaRegistrada, Registro } from '../estado.js';
 import { type CalculoDas, calcularDas, calcularRbt12 } from '../simples.js';
 import { comTrava } from '../trava.js';
@@ -54,6 +55,8 @@ export type Previa = {
   /** Tributos do Simples na nota, em %: a alíquota efetiva do mês ou o percentual fixo do config. */
   percentualTributos: number;
   avisoPercentual?: string;
+  /** IBS/CBS devido nesta competência: classificação que será declarada, ou o que falta no config. */
+  ibsCbs?: string;
   existentes: NotaRegistrada[];
 };
 
@@ -348,6 +351,14 @@ export function criarServicoNfse(deps: {
       servico: `${cli.servico.cTribNac} / NBS ${cli.servico.cNBS}: ${cli.servico.descricao}`,
       percentualTributos: tributos.valor,
       ...(tributos.aviso ? { avisoPercentual: tributos.aviso } : {}),
+      ...(ibsCbsDevido(cli.servico.cTribNac, c)
+        ? {
+            ibsCbs: cli.servico.ibsCbs
+              ? `CST ${cli.servico.ibsCbs.CST} / cClassTrib ${cli.servico.ibsCbs.cClassTrib}` +
+                (cli.servico.ibsCbs.cIndOp ? ` / cIndOp ${cli.servico.ibsCbs.cIndOp}` : '')
+              : 'devido nesta competência, mas falta servico.ibsCbs (CST/cClassTrib) no config',
+          }
+        : {}),
       existentes: jaExistentes,
     };
   }
@@ -377,6 +388,16 @@ export function criarServicoNfse(deps: {
       );
     }
 
+    const devido = ibsCbsDevido(cli.servico.cTribNac, c);
+    if (devido && !cli.servico.ibsCbs) {
+      const inicio = inicioObrigatoriedadeIbsCbs(cli.servico.cTribNac);
+      throw new Error(
+        `Desde ${formatarCompetencia(inicio)} a NFS-e deste serviço exige as informações de ` +
+          'IBS/CBS, e falta servico.ibsCbs (CST e cClassTrib, e cIndOp quando aplicável) no ' +
+          'config. Nada foi transmitido: confira a classificação com o contador e configure.',
+      );
+    }
+
     const pTotTribSN = (await tributos()).valor;
     if (percentualEsperado !== undefined && pTotTribSN !== percentualEsperado) {
       throw new Error(
@@ -401,7 +422,12 @@ export function criarServicoNfse(deps: {
         // shortcut: no 1º minuto do dia o dhEmi cai na véspera do dCompet; emitir de madrugada é improvável.
         dhEmi: horaSefin(),
         dCompet: dCompet(c),
-        servico: { ...cli.servico },
+        servico: {
+          cTribNac: cli.servico.cTribNac,
+          cNBS: cli.servico.cNBS,
+          descricao: cli.servico.descricao,
+        },
+        ...(devido && cli.servico.ibsCbs ? { ibsCbs: montarIbsCbs(cli.servico.ibsCbs) } : {}),
         valores: { vServ: valor, pTotTribSN },
         tomador: { documento: { CNPJ: cli.cnpj }, nome: cli.nome },
       });
